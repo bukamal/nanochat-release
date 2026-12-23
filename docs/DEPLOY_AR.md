@@ -1,0 +1,52 @@
+# إعداد Supabase وCloudflare
+
+## 1. Supabase
+
+أنشئ مشروعاً مخصصاً لـNanoChat في حسابك. لا تستخدم مشروع تطبيق آخر أو بياناته. إنشاء الحسابات والخدمات الخارجية يتطلب وصولاً إلى حسابك.
+
+1. افتح SQL Editor وشغّل `supabase/migrations/202612230001_core.sql` على مشروع جديد مخصص. بديل ذلك ربط Supabase CLI ثم `supabase db push`.
+2. فعّل Email Auth، وعدّل قالبي **Magic link or OTP** و**Confirm sign up** ليحتويا `{{ .Token }}` لإرسال رمز بدلاً من الاكتفاء برابط.
+3. للإرسال خارج عناوين فريق المشروع وإطلاق حقيقي، اضبط SMTP خاصاً بك وراجع حدود البريد ومكافحة الإساءة. مزود البريد الافتراضي ليس حلاً عاماً للإنتاج.
+4. انسخ Project URL والمفتاح Publishable أو anon إلى متغيرات بيئة العميل:
+
+```bash
+export NANOCHAT_SUPABASE_URL="https://YOUR_PROJECT.supabase.co"
+export NANOCHAT_SUPABASE_KEY="YOUR_PUBLISHABLE_KEY"
+nanochat
+```
+
+5. جرّب حسابين: فعّل السماح بالبحث في الملفين، ابحث بالـID، أرسل طلب تواصل واقبله، ثم تبادل الرسائل. اترك أحد الطرفين دون اتصال وتحقق من تسليم الرسائل بعد عودته.
+
+لا توضع مفاتيح `service_role` أو `sb_secret_...` في العميل أو المستودع. مفتاح anon القديم JWT ممكن تقنياً، لكن تأكد بنفسك أنه anon وليس service_role؛ يفضل المفتاح Publishable الحديث.
+
+## 2. Cloudflare
+
+```bash
+cd cloudflare
+npm ci
+npx wrangler login
+npx wrangler secret put SUPABASE_URL
+npx wrangler secret put SUPABASE_PUBLISHABLE_KEY
+npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+npm run check
+npm run deploy
+```
+
+اضبط `ALLOWED_ORIGIN` على نطاق واجهة الإدارة المستقبلي. استخدم المفتاح الإداري القديم `service_role` لهذا Worker فقط، لحين توحيد دعم المفاتيح الإدارية الحديثة. هذا العامل لا يمرر رسائل الدردشة؛ العميل يستخدم Supabase مباشرة، والعامل ينفذ التنظيف الدوري وفحص القدرات. الواجهة `GET /health` عامة؛ `GET /v1/capabilities` تتطلب Bearer access token صالحاً يتحقق منه Supabase.
+
+الحقول الخاصة بمدة الوسائط في القدرات تصف السياسة المستهدفة؛ `media_upload=false` يعني أن رفع الملفات غير متاح بعد.
+
+بدون نشر العامل أو جدولة بديلة، تمنع الاستعلامات قراءة المحتوى المنتهي لكن لن يُحذف مادياً تلقائياً. يمكن جدولة `select public.cleanup_expired();` بصلاحية إدارية عبر Supabase Cron بدلاً منه. راقب فشل مهمة التنظيف وحدود الخطة.
+
+## 3. Android
+
+```bash
+pip install 'flet[cli]==0.28.3'
+flet build apk
+```
+
+البناء يحتاج Flutter وAndroid SDK ومتطلبات Flet 0.28.3. لم يُثبت نجاح APK على جهاز فعلي في الإصدار التأسيسي. إعداد متغيرات البيئة على جهاز البناء وحده لا يضمن تضمينها في APK؛ يجب إضافة مسار إعداد آمن للمفتاح العام أو ملف إعداد عام أثناء مرحلة تكامل الهاتف. لا تُضمّن أي مفتاح إداري. إشعارات الخلفية وOAuth ومخزن المفاتيح وGPS تحتاج تكاملات أصلية لاحقة.
+
+## 4. المجانية
+
+يمكن بدء تجربة صغيرة ضمن الخطط المجانية؛ لا تُفعّل خطة مدفوعة أو مورداً مدفوعاً تلقائياً. راجع حصص Supabase (التخزين والنقل وAuth وRealtime وسياسة الخمول) وCloudflare الحالية قبل النشر. لا حاجة إلى D1 أو Durable Objects أو R2 في هذا الإصدار لأن البيانات في Supabase والوسائط غير مفعلة. عند إضافة R2 تحقق من متطلبات البطاقة وحدود العمليات. تجنب تكرار البيانات بين خدمتين دون حاجة.

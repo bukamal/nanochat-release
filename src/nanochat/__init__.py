@@ -1,0 +1,3 @@
+"""NanoChat — local-first conversations."""
+
+__version__ = "0.1.0"

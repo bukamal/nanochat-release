@@ -1,0 +1,12 @@
+name = "nanochat-edge"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+ALLOWED_ORIGIN = "https://YOUR_SITE.pages.dev"
+# Set SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SERVICE_ROLE_KEY
+# with `wrangler secret put ...`, never in this file.
+
+[triggers]
+crons = ["*/15 * * * *"]

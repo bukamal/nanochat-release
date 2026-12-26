@@ -35,6 +35,14 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e .
 
+      - name: Write public build defaults
+        env:
+          SUPABASE_URL: ${{ secrets.NANOCHAT_SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.NANOCHAT_SUPABASE_KEY }}
+        run: |
+          echo "SUPABASE_URL = '$SUPABASE_URL'" > src/nanochat/build_defaults.py
+          echo "SUPABASE_KEY = '$SUPABASE_KEY'" >> src/nanochat/build_defaults.py
+
       - name: Build APK
         run: flet build apk -v
 

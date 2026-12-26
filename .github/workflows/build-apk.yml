@@ -7,7 +7,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   apk:
@@ -38,8 +38,10 @@ jobs:
       - name: Build APK
         run: flet build apk -v
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: nanochat-apk
-          path: build/apk/*.apk
-          if-no-files-found: error
+      - name: Publish raw APK as release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls build/apk/*.apk | head -n 1)
+          TAG="apk-run${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" "$APK" --repo "$GITHUB_REPOSITORY" --title "NanoChat APK $TAG" --notes "Built from run $GITHUB_RUN_ID"

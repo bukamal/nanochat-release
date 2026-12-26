@@ -25,9 +25,17 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        # Public (publishable) defaults are generated at build time by CI into
+        # build_defaults.py. Environment variables still take precedence for local dev.
+        try:
+            from nanochat import build_defaults as _bd
+        except ImportError:
+            _bd = None
+        url_default = getattr(_bd, "SUPABASE_URL", "") or ""
+        key_default = getattr(_bd, "SUPABASE_KEY", "") or ""
         settings = cls(
-            os.getenv("NANOCHAT_SUPABASE_URL", "").rstrip("/"),
-            os.getenv("NANOCHAT_SUPABASE_KEY", ""),
+            (os.getenv("NANOCHAT_SUPABASE_URL") or url_default).rstrip("/"),
+            os.getenv("NANOCHAT_SUPABASE_KEY") or key_default,
         )
         settings.validate()
         return settings

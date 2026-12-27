@@ -127,6 +127,10 @@ class NanoChat:
         self.fly_progress = 0.0
         self.ocean_selected: dict | None = None
         self.ocean_phase = 0
+        self.is_admin = False
+        self.show_admin = False
+        self.admin_reports: list[dict] = []
+        self.admin_usage: dict = {}
         self._fly_plane: ft.Control | None = None
         self._wave_controls: list[ft.Control] = []
         self.api.on_session_changed = self._save_session
@@ -1147,9 +1151,89 @@ class NanoChat:
                 self.render()
         await self.perform(action)
 
+    def _admin_entry_card(self):
+        if not self.is_admin:
+            return []
+
+        async def open_admin(_):
+            async def action():
+                self.show_admin = True
+                await self._load_admin()
+                self.notice("حُدّثت لوحة الإبلاغات")
+            await self.perform(action)
+
+        return [self.card(
+            "الإبلاغات والاستهلاك", "مراجعة بلاغات المستخدمين ومراقبة الاستخدام.",
+            ft.Icons.SHIELD_OUTLINED, [ft.FilledTonalButton("فتح لوحة الإبلاغات", on_click=open_admin)],
+        )]
+
+    async def _load_admin(self):
+        self.admin_reports = await self.api.rpc("admin_reports")
+        usage = await self.api.rpc("admin_usage")
+        self.admin_usage = usage[0] if usage else {}
+        self.render()
+
+    def _admin_view(self):
+        async def refresh(_):
+            async def action():
+                await self._load_admin()
+                self.notice("حُدّثت لوحة الإبلاغات")
+            await self.perform(action)
+
+        def back(_):
+            self.show_admin = False
+            self.render()
+
+        self.content.controls.append(ft.Row([
+            ft.TextButton("العودة للحساب", on_click=back),
+            ft.TextButton("تحديث", on_click=refresh),
+        ], alignment=ft.MainAxisAlignment.CENTER, spacing=8))
+        usage = self.admin_usage or {}
+        self.content.controls.append(self.card(
+            "مراقبة الاستهلاك",
+            f"الحسابات: {usage.get('profiles', 0)} • عبوات نشطة: {usage.get('bottles_active', 0)} • "
+            f"حالات نشطة: {usage.get('stories_active', 0)} • "
+            f"رسائل معلقة: {usage.get('envelopes_pending', 0)} • "
+            f"بلاغات مفتوحة: {usage.get('reports_open', 0)}",
+            ft.Icons.PUBLIC,
+        ))
+        if not self.admin_reports:
+            self.content.controls.append(ft.Text("لا توجد بلاغات للمراجعة"))
+            return
+        for report in self.admin_reports:
+            status_text = {"open": "مفتوح", "dismissed": "مُتجاهل", "actioned": "تمت المعالجة"}
+            title = f"{report.get('reporter_name', '')} ← {report.get('subject_name', '')}"
+            subtitle = f"{report.get('reason', '')} • {status_text.get(report.get('status'), report.get('status', ''))}"
+            actions = []
+            if report.get("status") == "open":
+                for label, target in [("تجاهل", "dismissed"), ("معالجة", "actioned")]:
+                    async def resolve(_, item=report, new_status=target):
+                        async def action():
+                            await self.api.rpc("admin_resolve_report", report_id=item["id"],
+                                               new_status=new_status)
+                            await self._load_admin()
+                            self.notice("حُدّثت حالة البلاغ")
+                        await self.perform(action)
+                    actions.append(ft.TextButton(label, on_click=resolve))
+            else:
+                async def reopen(_, item=report):
+                    async def action():
+                        await self.api.rpc("admin_resolve_report", report_id=item["id"],
+                                           new_status="open")
+                        await self._load_admin()
+                        self.notice("أُعيد فتح البلاغ")
+                    await self.perform(action)
+                actions.append(ft.TextButton("إعادة فتح", on_click=reopen))
+            self.content.controls.append(self.card(
+                title, subtitle, ft.Icons.WARNING_AMBER, [ft.Row(actions)],
+            ))
+
     def account_view(self):
         self.content.controls.append(ft.Image(src="logo.png", width=76, height=76, fit=ft.ImageFit.CONTAIN))
         self.content.controls.append(ft.Text(f"NanoChat {__version__}", size=24, weight=ft.FontWeight.BOLD))
+        if self.show_admin and self.is_admin:
+            self._admin_view()
+            return
         if not self.settings.configured:
             self.content.controls.append(self.card(
                 "ربط الخدمات", "أضف رابط Supabase والمفتاح العام كمتغيرات بيئة. دليل الإعداد: docs/DEPLOY_AR.md",
@@ -1182,6 +1266,10 @@ class NanoChat:
                     self.icebreaker, self.confirm_delete = "", False
                     self.trip_waiting = False
                     self.ocean_selected = None
+                    self.is_admin = False
+                    self.show_admin = False
+                    self.admin_reports = []
+                    self.admin_usage = {}
                     self.login_recovery = False
                     self.login_recovery_verified = False
                     self.login_code_sent = False
@@ -1208,6 +1296,7 @@ class NanoChat:
         self.content.controls.extend([
             ft.Text(f"Nano ID: {self.profile.get('nano_id', '…')}", selectable=True),
             name, username, discover, ft.FilledButton("حفظ الملف", on_click=save),
+            *self._admin_entry_card(),
             ft.Text("الجلسة محفوظة على هذا الجهاز وتُستعاد تلقائياً عند إعادة تشغيل التطبيق."),
             ft.Text(f"مفتاح التشفير لهذا الجهاز: {self.identity.fingerprint}…"),
             ft.Text("الرسائل النصية مشفرة من طرف إلى طرف، لكن السجل المحلي غير مشفر بعد."),
@@ -1247,6 +1336,10 @@ class NanoChat:
                 self.icebreaker, self.confirm_delete = "", False
                 self.trip_waiting = False
                 self.ocean_selected = None
+                self.is_admin = False
+                self.show_admin = False
+                self.admin_reports = []
+                self.admin_usage = {}
                 self.login_recovery = False
                 self.login_recovery_verified = False
                 self.login_code_sent = False
@@ -1310,6 +1403,12 @@ class NanoChat:
             self.blocked = await self.api.rpc("blocked_users")
             passport = await self.api.rpc("trip_passport")
             self.passport = passport[0] if passport else {"trips": 0, "partners": 0}
+            try:
+                self.is_admin = bool(await self.api.rpc("is_admin"))
+            except CloudError:
+                self.is_admin = False
+            if not self.is_admin:
+                self.show_admin = False
         finally:
             self.render()
         if sync_error is not None:

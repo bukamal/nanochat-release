@@ -141,7 +141,35 @@ def test_upgrades_old_messages_table(tmp_path):
     store = LocalStore(path)
     assert store.unread_count("a", "b") == 1
     assert store.conversation("a", "b")[0]["seen"] == 0
+    stored = store.db.execute("SELECT body FROM messages").fetchone()["body"]
+    assert stored.startswith("enc:v1:")
+    assert store.conversation("a", "b")[0]["body"] == "old"
     store.close()
+
+
+def test_local_content_is_encrypted_at_rest(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "local.db"
+    store = LocalStore(path)
+    store.queue("alice", "bob", "نص سري")
+    store.save_note("ملاحظة سرية")
+    store.save_bottle("alice", "b1", "رسالة سرية")
+    raw = sqlite3.connect(path)
+    for table, plaintext in [("messages", "نص سري"), ("notes", "ملاحظة سرية"), ("bottles", "رسالة سرية")]:
+        stored = raw.execute(f"SELECT body FROM {table}").fetchone()[0]
+        assert stored.startswith("enc:v1:")
+        assert plaintext not in stored
+    raw.close()
+    key_path = tmp_path / "local.db.key"
+    assert key_path.exists()
+    assert (key_path.stat().st_mode & 0o777) == 0o600
+    store.close()
+    reopened = LocalStore(path)
+    assert reopened.conversation("alice", "bob")[0]["body"] == "نص سري"
+    assert reopened.notes()[0]["body"] == "ملاحظة سرية"
+    assert reopened.bottles("alice")[0]["body"] == "رسالة سرية"
+    reopened.close()
 
 
 def test_settings_and_local_bottles(tmp_path):

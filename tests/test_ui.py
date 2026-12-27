@@ -42,6 +42,21 @@ def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):
     for tab in [0, 1, 2, 3]:
         app.tab = tab
         app.render()
+    app.is_admin = True
+    app.show_admin = True
+    app.admin_reports = [
+        {"id": "r1", "reporter_name": "Alice", "subject_name": "Bob",
+         "reason": "إزعاج متكرر", "status": "open"},
+        {"id": "r2", "reporter_name": "Carol", "subject_name": "Bob",
+         "reason": "محتوى غير مناسب", "status": "dismissed"},
+    ]
+    app.admin_usage = {"profiles": 10, "bottles_active": 2, "stories_active": 1,
+                       "envelopes_pending": 3, "reports_open": 1}
+    app.tab = 3
+    app.render()
+    assert app.content.controls
+    app.show_admin = False
+    app.is_admin = False
     app.trip_waiting = True
     app.tab = 2
     app.render()
@@ -174,6 +189,8 @@ def test_restore_session_renders_logged_in_even_when_sync_fails(tmp_path, monkey
             return []
         if name == "trip_passport":
             return [{"trips": 0, "partners": 0}]
+        if name == "is_admin":
+            return False
         raise AssertionError(name)
 
     app._save_session({"refresh_token": "tok-3"})

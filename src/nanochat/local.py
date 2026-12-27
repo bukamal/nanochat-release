@@ -1,15 +1,26 @@
-"""Account-scoped durable inbox/outbox. Remote ACK follows a successful commit."""
+"""Account-scoped durable inbox/outbox with encrypted local content."""
 
+import base64
+import binascii
+import os
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+LOCAL_PREFIX = "enc:v1:"
+LOCAL_KEY_BYTES = 32
+LOCAL_DECRYPT_FAILED = "[تعذر فك تشفير البيانات المحلية]"
+
 
 class LocalStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, key_path: Path | None = None):
         self._lock = threading.RLock()
+        self._cipher = AESGCM(self._load_key(path, key_path))
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         if str(path) != ":memory:":
@@ -41,7 +52,63 @@ class LocalStore:
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(messages)")}
         if "seen" not in columns:
             self.db.execute("ALTER TABLE messages ADD COLUMN seen INTEGER NOT NULL DEFAULT 0")
-        self.db.execute("PRAGMA user_version=3")
+        self._encrypt_legacy_rows()
+        self.db.execute("PRAGMA user_version=4")
+
+    @staticmethod
+    def _load_key(path: Path, key_path: Path | None) -> bytes:
+        if str(path) == ":memory:":
+            return os.urandom(LOCAL_KEY_BYTES)
+        key_file = key_path or Path(str(path) + ".key")
+        try:
+            raw = base64.b64decode(key_file.read_text(encoding="ascii").strip(), validate=True)
+            if len(raw) == LOCAL_KEY_BYTES:
+                return raw
+        except (OSError, ValueError, binascii.Error):
+            pass
+        raw = os.urandom(LOCAL_KEY_BYTES)
+        key_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temp = key_file.with_suffix(key_file.suffix + ".tmp")
+        temp.write_text(base64.b64encode(raw).decode("ascii"), encoding="ascii")
+        temp.chmod(0o600)
+        temp.replace(key_file)
+        return raw
+
+    def _encrypt(self, body):
+        if not isinstance(body, str):
+            return body
+        nonce = os.urandom(12)
+        ciphertext = self._cipher.encrypt(nonce, body.encode("utf-8"), None)
+        return LOCAL_PREFIX + base64.b64encode(nonce + ciphertext).decode("ascii")
+
+    def _decrypt(self, body):
+        if not isinstance(body, str) or not body.startswith(LOCAL_PREFIX):
+            return body
+        try:
+            raw = base64.b64decode(body[len(LOCAL_PREFIX):], validate=True)
+            if len(raw) < 28:
+                return LOCAL_DECRYPT_FAILED
+            return self._cipher.decrypt(raw[:12], raw[12:], None).decode("utf-8")
+        except (ValueError, binascii.Error, InvalidTag, UnicodeDecodeError):
+            return LOCAL_DECRYPT_FAILED
+
+    def _decrypt_row(self, row) -> dict:
+        item = dict(row)
+        if "body" in item:
+            item["body"] = self._decrypt(item["body"])
+        return item
+
+    def _encrypt_legacy_rows(self) -> None:
+        with self._lock, self.db:
+            for table in ("messages", "notes", "bottles"):
+                rows = self.db.execute(f"SELECT rowid, body FROM {table}").fetchall()
+                for row in rows:
+                    body = row["body"]
+                    if isinstance(body, str) and not body.startswith(LOCAL_PREFIX):
+                        self.db.execute(
+                            f"UPDATE {table} SET body=? WHERE rowid=?",
+                            (self._encrypt(body), row["rowid"]),
+                        )
 
     @staticmethod
     def timestamp() -> str:
@@ -56,7 +123,7 @@ class LocalStore:
             self.db.execute(
                 "INSERT INTO messages(account,id,peer,body,outgoing,state,created_at,seen) "
                 "VALUES (?,?,?,?,?,?,?,?)",
-                (account, message_id, peer, body, 1, "pending", self.timestamp(), 1),
+                (account, message_id, peer, self._encrypt(body), 1, "pending", self.timestamp(), 1),
             )
         return message_id
 
@@ -65,7 +132,7 @@ class LocalStore:
             self.db.execute(
                 "INSERT INTO messages(account,id,peer,body,outgoing,state,created_at,seen) "
                 "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(account,id) DO NOTHING",
-                (account, message["id"], message["sender_id"], message["body"],
+                (account, message["id"], message["sender_id"], self._encrypt(message["body"]),
                  0, "received", message["created_at"], 0),
             )
 
@@ -78,10 +145,11 @@ class LocalStore:
 
     def pending(self, account: str) -> list[dict]:
         with self._lock:
-            return [dict(r) for r in self.db.execute(
+            rows = self.db.execute(
                 "SELECT * FROM messages WHERE account=? AND state='pending' ORDER BY created_at",
                 (account,),
-            )]
+            )
+            return [self._decrypt_row(row) for row in rows]
 
     def conversation(self, account: str, peer: str) -> list[dict]:
         with self._lock:
@@ -89,7 +157,7 @@ class LocalStore:
                 "SELECT * FROM (SELECT * FROM messages WHERE account=? AND peer=? "
                 "ORDER BY created_at DESC,id DESC LIMIT 200) ORDER BY created_at,id", (account, peer),
             )
-            return [dict(r) for r in rows]
+            return [self._decrypt_row(row) for row in rows]
 
     def mark_seen(self, account: str, peer: str) -> None:
         with self._lock, self.db:
@@ -113,18 +181,21 @@ class LocalStore:
                 "ORDER BY created_at DESC,id DESC LIMIT 1",
                 (account, peer),
             ).fetchone()
-            return dict(row) if row else None
+            return self._decrypt_row(row) if row else None
 
     def save_note(self, body: str) -> None:
         body = body.strip()
         if not body or len(body) > 4000:
             raise ValueError("اكتب ملاحظة من 1 إلى 4000 حرف")
         with self._lock, self.db:
-            self.db.execute("INSERT INTO notes VALUES (?,?,?)", (str(uuid4()), body, self.timestamp()))
+            self.db.execute(
+                "INSERT INTO notes VALUES (?,?,?)", (str(uuid4()), self._encrypt(body), self.timestamp())
+            )
 
     def notes(self) -> list[dict]:
         with self._lock:
-            return [dict(r) for r in self.db.execute("SELECT * FROM notes ORDER BY created_at DESC")]
+            rows = self.db.execute("SELECT * FROM notes ORDER BY created_at DESC")
+            return [self._decrypt_row(row) for row in rows]
 
     def get_setting(self, key: str, default: str = "") -> str:
         with self._lock:
@@ -149,7 +220,7 @@ class LocalStore:
             self.db.execute(
                 "INSERT INTO bottles(account,id,body,created_at) VALUES (?,?,?,?) "
                 "ON CONFLICT(account,id) DO NOTHING",
-                (account, str(bottle_id), body, self.timestamp()),
+                (account, str(bottle_id), self._encrypt(body), self.timestamp()),
             )
 
     def bottles(self, account: str) -> list[dict]:
@@ -160,7 +231,7 @@ class LocalStore:
                 "ORDER BY created_at DESC LIMIT 30",
                 (account, cutoff),
             )
-            return [dict(r) for r in rows]
+            return [self._decrypt_row(row) for row in rows]
 
     def remove_bottle(self, account: str, bottle_id: str) -> None:
         with self._lock, self.db:

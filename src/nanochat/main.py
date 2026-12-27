@@ -1,6 +1,7 @@
 """Arabic-first responsive Flet client. No simulated users or fake delivery."""
 
 import asyncio
+import json
 import random
 from datetime import datetime
 from pathlib import Path
@@ -23,7 +24,7 @@ ICEBREAKERS = [
     "ما أفضل مكان زرته في حياتك؟",
     "ما الكتاب أو الفيلم الذي غيّر نظرتك للحياة؟",
 ]
-REFRESH_KEY = "nanochat_refresh_token"
+SESSION_FILE = "session.json"
 
 
 class NanoChat:
@@ -48,7 +49,6 @@ class NanoChat:
         self.passport = {"trips": 0, "partners": 0}
         self.icebreaker = ""
         self.confirm_delete = False
-        self.storage = getattr(page, "client_storage", None)
         self.api.on_session_changed = self._save_session
         self.draft = ""
         self.busy = False
@@ -109,36 +109,50 @@ class NanoChat:
         self.status.value = text
         self.page.update()
 
+    def _session_path(self):
+        return data_directory() / SESSION_FILE
+
     def _save_session(self, session: dict):
         token = session.get("refresh_token")
-        if token and self.storage is not None:
-            try:
-                self.storage.set(REFRESH_KEY, token)
-            except Exception:
-                pass
-
-    def _forget_session(self):
-        if self.storage is not None:
-            try:
-                self.storage.remove(REFRESH_KEY)
-            except Exception:
-                pass
-
-    async def restore_session(self):
-        if not self.settings.configured or self.storage is None:
+        if not token:
             return
         try:
-            token = self.storage.get(REFRESH_KEY)
-        except Exception:
-            token = None
+            path = self._session_path()
+            path.write_text(json.dumps({"refresh_token": token}), encoding="utf-8")
+            path.chmod(0o600)
+        except OSError:
+            pass
+
+    def _load_refresh_token(self) -> str:
+        try:
+            data = json.loads(self._session_path().read_text(encoding="utf-8"))
+            return data.get("refresh_token") or ""
+        except (OSError, ValueError):
+            return ""
+
+    def _forget_session(self):
+        try:
+            self._session_path().unlink()
+        except OSError:
+            pass
+
+    async def restore_session(self):
+        if not self.settings.configured:
+            return
+        token = self._load_refresh_token()
         if not token:
             return
         try:
             await self.api.restore_session(token)
+        except CloudError as exc:
+            if exc.auth_invalid:
+                self._forget_session()
+            return
+        try:
             await self.refresh_data()
             self.notice("مرحباً بعودتك إلى NanoChat")
         except CloudError:
-            self._forget_session()
+            pass
 
     def toggle_theme(self, _):
         self.page.theme_mode = (

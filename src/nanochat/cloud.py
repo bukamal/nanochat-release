@@ -46,7 +46,7 @@ class SupabaseAPI:
     def user_id(self) -> str:
         return self.session.get("user", {}).get("id", "")
 
-    async def _request(self, method: str, path: str, *, authenticated=True, **kwargs):
+    async def _request(self, method: str, path: str, *, authenticated=True, raw=False, **kwargs):
         if not self.settings.configured:
             raise CloudError("اضبط إعدادات Supabase أولاً؛ راجع docs/DEPLOY_AR.md")
         if authenticated:
@@ -57,6 +57,9 @@ class SupabaseAPI:
         headers = {"apikey": self.settings.supabase_key}
         if authenticated:
             headers["Authorization"] = "Bearer " + self.session["access_token"]
+        extra_headers = kwargs.pop("headers", None)
+        if extra_headers:
+            headers.update(extra_headers)
         try:
             response = await self.http.request(
                 method, self.settings.supabase_url + path, headers=headers, **kwargs
@@ -66,6 +69,8 @@ class SupabaseAPI:
         if response.is_error:
             # Do not expose server response bodies (tokens/internal details) in UI/logs.
             raise CloudError(friendly_error(response.status_code), response.status_code)
+        if raw:
+            return response.content
         return response.json() if response.content else None
 
     def _set_session(self, session: dict) -> None:
@@ -134,6 +139,17 @@ class SupabaseAPI:
 
     async def rpc(self, name: str, **params):
         return await self._request("POST", "/rest/v1/rpc/" + name, json=params)
+
+    async def upload_media(self, storage_path: str, data: bytes):
+        return await self._request(
+            "POST", f"/storage/v1/object/nanochat-media/{storage_path}",
+            content=data, headers={"Content-Type": "application/octet-stream", "x-upsert": "false"},
+        )
+
+    async def download_media(self, storage_path: str) -> bytes:
+        return await self._request(
+            "GET", f"/storage/v1/object/nanochat-media/{storage_path}", raw=True
+        )
 
     async def _peer_key(self, peer_id: str) -> str:
         key = self._public_keys.get(peer_id)

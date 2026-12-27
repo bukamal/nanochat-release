@@ -160,6 +160,29 @@ def test_fly_map_and_ocean_render_and_animate(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_media_descriptor_controls_render(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(Page())
+    app.finish_onboarding()
+    app.api.session = {"user": {"id": "alice"}}
+    app.peer = {"id": "bob", "nano_id": 10000001, "display_name": "Bob"}
+    descriptor = {
+        "kind": "media", "id": "m1", "key": "key", "path": "alice/m1.bin",
+        "name": "photo.png", "mime": "image/png", "size": 2048,
+    }
+    app.store.queue("alice", "bob", json.dumps(descriptor))
+    app.tab = 0
+    app.render()
+    assert app.content.controls
+    assert app._media_descriptor(json.dumps(descriptor))["id"] == "m1"
+    assert app._media_descriptor("plain text") is None
+    app.store.close()
+
+
 def test_session_file_persists_and_forgets(tmp_path, monkeypatch):
     monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)

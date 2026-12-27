@@ -3,10 +3,12 @@
 import asyncio
 import json
 import math
+import mimetypes
 import random
 import time
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 import flet as ft
 
@@ -15,6 +17,7 @@ from nanochat.cloud import CloudError, SupabaseAPI
 from nanochat.config import Settings, data_directory
 from nanochat.crypto import Identity
 from nanochat.local import LocalStore
+from nanochat.media import MAX_MEDIA_BYTES, decrypt_media, encrypt_media
 from nanochat.realtime import RealtimeClient
 
 INTERESTS = ["", "سفر", "تقنية", "رياضة", "موسيقى", "قراءة", "ألعاب", "لغات", "فن", "طبخ"]
@@ -133,6 +136,7 @@ class NanoChat:
         self.show_admin = False
         self.admin_reports: list[dict] = []
         self.admin_usage: dict = {}
+        self.media_files: dict[str, Path] = {}
         self._fly_plane: ft.Control | None = None
         self._wave_controls: list[ft.Control] = []
         self._sync_wakeup = asyncio.Event()
@@ -534,6 +538,118 @@ class NanoChat:
         self.content.controls.append(tile)
 
     @staticmethod
+    def _media_descriptor(body: str) -> dict | None:
+        try:
+            data = json.loads(body)
+        except (TypeError, ValueError):
+            return None
+        if (
+            isinstance(data, dict)
+            and data.get("kind") == "media"
+            and data.get("id")
+            and data.get("key")
+            and data.get("path")
+        ):
+            return data
+        return None
+
+    @staticmethod
+    def _media_cache_path(media: dict) -> Path:
+        folder = data_directory() / "media"
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        original = Path(str(media.get("name") or "file.bin")).name
+        safe = "".join(ch for ch in original if ch.isalnum() or ch in "._- ").strip()[:80] or "file.bin"
+        return folder / f"{media['id']}_{safe}"
+
+    async def _download_media(self, media: dict):
+        async def action():
+            blob = await self.api.download_media(str(media["path"]))
+            plain = decrypt_media(blob, str(media["key"]))
+            target = self._media_cache_path(media)
+            target.write_bytes(plain)
+            target.chmod(0o600)
+            self.media_files[str(media["id"])] = target
+            self.render()
+            self.notice("فُك تشفير الملف وحُفظ محلياً")
+        await self.perform(action)
+
+    def _media_controls(self, media: dict) -> list[ft.Control]:
+        name = str(media.get("name") or "ملف")
+        try:
+            size = int(media.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        label = f"{name} • {max(1, round(size / 1024))} KB"
+        controls: list[ft.Control] = [ft.Row([
+            ft.Icon(ft.Icons.ATTACH_FILE, size=18),
+            ft.Text(label, size=13, weight=ft.FontWeight.BOLD),
+        ], spacing=6)]
+        cached = self.media_files.get(str(media["id"]))
+        if cached and cached.exists():
+            if str(media.get("mime") or "").startswith("image/"):
+                controls.append(ft.Image(
+                    src=str(cached), width=220, height=220, fit=ft.ImageFit.COVER, border_radius=12,
+                ))
+            controls.append(ft.Text(f"محفوظ محلياً: {cached.name}", size=10))
+        else:
+            def download(_):
+                if hasattr(self.page, "run_task"):
+                    self.page.run_task(self._download_media(media))
+                else:
+                    self.notice("التنزيل غير متاح في هذه البيئة")
+            controls.append(ft.TextButton(
+                "تنزيل وفك التشفير", icon=ft.Icons.DOWNLOAD, on_click=download,
+            ))
+        return controls
+
+    def _media_picked(self, event, peer: dict):
+        files = getattr(event, "files", None) or []
+        if not files:
+            return
+        selected = files[0]
+        path = getattr(selected, "path", "") or ""
+        if not path:
+            self.notice("تعذر قراءة الملف المحدد")
+            return
+        name = getattr(selected, "name", "") or Path(path).name
+
+        async def action():
+            await self._upload_and_send_media(path, name, peer)
+
+        if hasattr(self.page, "run_task"):
+            self.page.run_task(self.perform(action))
+        else:
+            self.notice("إرسال الملفات غير متاح في هذه البيئة")
+
+    async def _upload_and_send_media(self, file_path: str, name: str, peer: dict):
+        account = self.api.user_id
+        if not account:
+            raise ValueError("سجّل الدخول أولاً")
+        data = Path(file_path).read_bytes()
+        if not data:
+            raise ValueError("الملف فارغ")
+        if len(data) > MAX_MEDIA_BYTES:
+            raise ValueError("حجم الملف أكبر من 10 ميغابايت")
+        media_id = str(uuid4())
+        blob, key = encrypt_media(data)
+        storage_path = f"{account}/{media_id}.bin"
+        mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        await self.api.upload_media(storage_path, blob)
+        await self.api.rpc(
+            "create_media", media_id=media_id, recipient_id=peer["id"],
+            storage_path=storage_path, size_bytes=len(data), content_type=mime, duration_ms=None,
+        )
+        descriptor = json.dumps({
+            "kind": "media", "id": media_id, "key": key, "path": storage_path,
+            "name": name, "mime": mime, "size": len(data),
+        }, ensure_ascii=False)
+        self.store.queue(account, peer["id"], descriptor)
+        self.render()
+        await self.api.sync(self.store)
+        self.render()
+        self.notice("أُرسل الملف مشفراً")
+
+    @staticmethod
     def _message_state(message: dict) -> str:
         if not message["outgoing"]:
             return "محفوظة محلياً"
@@ -570,9 +686,11 @@ class NanoChat:
         if self.typing_peer_id == peer["id"]:
             self.content.controls.append(ft.Text("يكتب الآن…", size=12, italic=True, color=ft.Colors.GREEN))
         for message in self.store.conversation(account, peer["id"]):
+            media = self._media_descriptor(message["body"])
+            body_controls = self._media_controls(media) if media else [ft.Text(message["body"], selectable=True)]
             self.content.controls.append(ft.Container(
                 ft.Column([
-                    ft.Text(message["body"], selectable=True),
+                    *body_controls,
                     ft.Row([
                         ft.Text(self._message_state(message), size=10),
                         ft.Text(self._short_time(message["created_at"]), size=10),
@@ -632,8 +750,18 @@ class NanoChat:
                 self.notice("تم إرسال البلاغ للمراجعة")
             await self.perform(action)
 
+        def pick_media(_):
+            picker = ft.FilePicker(on_result=lambda event: self._media_picked(event, peer))
+            if hasattr(self.page, "overlay"):
+                self.page.overlay.append(picker)
+                self.page.update()
+                picker.pick_files(dialog_title="اختر صورة أو ملفاً", allow_multiple=False)
+            else:
+                self.notice("اختيار الملفات غير متاح في هذه البيئة")
+
         self.content.controls.extend([
-            ft.Row([composer, ft.IconButton(ft.Icons.SEND_ROUNDED, on_click=send)]),
+            ft.Row([composer, ft.IconButton(ft.Icons.ATTACH_FILE, on_click=pick_media),
+                    ft.IconButton(ft.Icons.SEND_ROUNDED, on_click=send)]),
             ft.Row([ft.TextButton("إزالة الصديق", on_click=unfriend),
                     ft.TextButton("حظر هذا المستخدم", on_click=block)]),
             reason, ft.TextButton("إرسال بلاغ", on_click=report),

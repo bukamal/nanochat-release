@@ -146,6 +146,7 @@ class NanoChat:
         self.search_mode = False
         self.search_query = ""
         self.media_downloading: set[str] = set()
+        self.wide = (getattr(self.page, "width", 0) or 0) >= 900
         self._fly_plane: ft.Control | None = None
         self._wave_controls: list[ft.Control] = []
         self._sync_wakeup = asyncio.Event()
@@ -172,6 +173,7 @@ class NanoChat:
         p.theme_mode = ft.ThemeMode.DARK
         p.on_disconnect = self.disconnected
         p.on_connect = self.reconnected
+        p.on_resized = self.on_resized
         self.nav = ft.NavigationBar(
             selected_index=0,
             on_change=self.navigate,
@@ -222,6 +224,15 @@ class NanoChat:
     def reconnected(self, _):
         self.connected = True
         self._sync_wakeup.set()
+
+    def on_resized(self, event):
+        width = getattr(event, "width", None)
+        if width is None:
+            width = getattr(self.page, "width", 0) or 0
+        wide = width >= 900
+        if wide != self.wide:
+            self.wide = wide
+            self.render()
 
     def notice(self, text: str):
         self.status.value = text
@@ -513,20 +524,17 @@ class NanoChat:
         self.onboarding_step = 0
         self.render()
 
-    def chat_view(self):
-        if self.peer:
-            self.conversation_view()
-            return
-        self.content.controls.append(self.card(
+    def _chat_list_controls(self) -> list[ft.Control]:
+        controls: list[ft.Control] = [self.card(
             "مساحتك الخاصة", "دوّن أفكارك محلياً؛ تعمل هذه المساحة دون حساب أو إنترنت.",
             ft.Icons.BOOKMARK_OUTLINE, [ft.TextButton("فتح الرسائل المحفوظة", on_click=self.show_notes)],
-        ))
+        )]
         if not self.api.user_id:
-            self.content.controls.append(self.card(
+            controls.append(self.card(
                 "ابدأ محادثتك الأولى", "سجّل الدخول ثم ابحث بمعرّف Nano ID أو اسم المستخدم.",
                 ft.Icons.CHAT_OUTLINED, [ft.FilledButton("تسجيل الدخول", on_click=self.go_account)],
             ))
-            return
+            return controls
         query = ft.TextField(label="Nano ID أو @username", expand=True, max_length=24)
 
         async def search(_):
@@ -535,7 +543,7 @@ class NanoChat:
                 self.render()
             await self.perform(action)
 
-        self.content.controls.extend([
+        controls.extend([
             ft.Row([query, ft.IconButton(ft.Icons.SEARCH, on_click=search)]),
             ft.TextButton("تحديث جهات الاتصال والرسائل", on_click=self.refresh_click),
         ])
@@ -546,14 +554,14 @@ class NanoChat:
                     await self.refresh_data()
                     self.notice("أُرسل طلب التواصل")
                 await self.perform(action)
-            self.content.controls.append(self.card(
+            controls.append(self.card(
                 result["display_name"], f"Nano ID: {result['nano_id']}", ft.Icons.PERSON_ADD,
                 [ft.TextButton("طلب تواصل", on_click=request)],
             ))
         account = self.api.user_id
         for contact in self.contacts:
             if contact["status"] == "accepted":
-                self._accepted_contact_tile(account, contact)
+                controls.append(self._accepted_contact_tile(account, contact))
                 continue
             buttons = []
             if contact["status"] == "pending" and contact["incoming"]:
@@ -564,19 +572,42 @@ class NanoChat:
                             await self.refresh_data()
                         await self.perform(action)
                     buttons.append(ft.TextButton(label, on_click=respond))
-            self.content.controls.append(self.card(
+            controls.append(self.card(
                 contact["display_name"],
                 {"accepted": "صديق", "pending": "طلب تواصل معلق", "rejected": "طلب مرفوض"}[contact["status"]],
                 ft.Icons.PERSON_OUTLINE, [ft.Row(buttons)],
             ))
         if not self.contacts:
-            self.content.controls.append(ft.Text("لا توجد جهات اتصال بعد. لن نعرض مستخدمين وهميين."))
+            controls.append(ft.Text("لا توجد جهات اتصال بعد. لن نعرض مستخدمين وهميين."))
+        return controls
+
+    def chat_view(self):
+        if self.peer:
+            if self.wide:
+                self._split_view()
+            else:
+                self.conversation_view()
+            return
+        self.content.controls.extend(self._chat_list_controls())
+
+    def _split_view(self):
+        self.content.scroll = None
+        self.content.spacing = 0
+        if hasattr(self, "content_container"):
+            self.content_container.padding = 0
+        left = ft.Container(
+            ft.Column(self._chat_list_controls(), scroll=ft.ScrollMode.AUTO, spacing=10),
+            width=340, padding=12, bgcolor=ft.Colors.SURFACE,
+            border=ft.border.only(right=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
+        )
+        right = ft.Container(self._conversation_layout(self.peer), expand=True)
+        self.content.controls.append(ft.Row([left, right], expand=True, spacing=0))
 
     def _accepted_contact_tile(self, account: str, contact: dict):
         last = self.store.last_message(account, contact["id"])
         unread = self.store.unread_count(account, contact["id"])
         if last:
-            preview = ("أنت: " if last["outgoing"] else "") + last["body"].replace("\n", " ")
+            preview = ("أنت: " if last["outgoing"] else "") + self._message_text(last["body"]).replace("\n", " ")
             if len(preview) > 48:
                 preview = preview[:47] + "…"
             subtitle = preview
@@ -615,7 +646,7 @@ class NanoChat:
         ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER),
             padding=14, border_radius=20, on_click=open_chat),
         )
-        self.content.controls.append(tile)
+        return tile
 
     @staticmethod
     def _media_descriptor(body: str) -> dict | None:
@@ -851,7 +882,9 @@ class NanoChat:
         self.content.spacing = 0
         if hasattr(self, "content_container"):
             self.content_container.padding = 0
-        peer = self.peer
+        self.content.controls.append(self._conversation_layout(self.peer))
+
+    def _conversation_layout(self, peer):
         account = self.api.user_id
         unread = self.store.unread_count(account, peer["id"]) if account else 0
         if account:
@@ -1186,7 +1219,7 @@ class NanoChat:
         if search_bar is not None:
             sections.append(search_bar)
         sections.extend([messages_area, composer_panel])
-        self.content.controls.append(ft.Column(sections, expand=True, spacing=0))
+        return ft.Column(sections, expand=True, spacing=0)
 
     def back_chats(self, _):
         self.peer = None

@@ -163,6 +163,28 @@ def test_fly_map_and_ocean_render_and_animate(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_wide_layout_splits_chat_list_and_conversation(tmp_path, monkeypatch):
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    page = Page()
+    page.width = 1200
+    app = NanoChat(page)
+    app.finish_onboarding()
+    app.api.session = {"user": {"id": "alice"}}
+    app.profile = {"nano_id": 10000000}
+    app.contacts = [{"id": "bob", "nano_id": 10000001, "display_name": "Bob",
+                     "status": "accepted", "incoming": True}]
+    app.peer = app.contacts[0]
+    app.tab = 0
+    app.render()
+    assert app.wide is True
+    assert app.content.scroll is None
+    assert app.message_list is not None
+    assert app.content.controls
+    app.store.close()
+
+
 def test_reply_search_and_message_actions_render(tmp_path, monkeypatch):
     import json
 

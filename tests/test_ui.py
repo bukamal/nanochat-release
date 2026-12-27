@@ -35,9 +35,16 @@ def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):
     app.profile = {"nano_id": 10000000}
     app.contacts = [{"id": "bob", "nano_id": 10000001, "display_name": "Bob",
                      "status": "accepted", "incoming": True}]
-    for tab in [0, 1, 3]:
+    for tab in [0, 1, 2, 3]:
         app.tab = tab
         app.render()
+    app.trip_waiting = True
+    app.tab = 2
+    app.render()
+    app.trip_waiting = False
+    app.blocked = [{"id": "carol", "nano_id": 10000002, "display_name": "Carol"}]
+    app.tab = 3
+    app.render()
     app.peer = app.contacts[0]
     app.tab = 0
     app.store.queue("alice", "bob", "مرحباً")

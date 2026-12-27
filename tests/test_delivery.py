@@ -192,6 +192,25 @@ def test_local_content_is_encrypted_at_rest(tmp_path):
     reopened.close()
 
 
+def test_conversation_flags_are_local_and_validated(tmp_path):
+    store = LocalStore(tmp_path / "local.db")
+    store.set_conversation_flag("alice", "bob", "pinned", True)
+    store.set_conversation_flag("alice", "bob", "muted", True)
+    flags = store.conversation_flags("alice")
+    assert flags["bob"] == {"pinned": True, "muted": True, "archived": False}
+    assert store.conversation_flags("bob") == {}
+    store.set_conversation_flag("alice", "bob", "pinned", False)
+    store.set_conversation_flag("alice", "bob", "archived", True)
+    assert store.conversation_flags("alice")["bob"] == {
+        "pinned": False, "muted": True, "archived": True,
+    }
+    with pytest.raises(ValueError):
+        store.set_conversation_flag("alice", "bob", "unknown", True)
+    store.forget_account("alice")
+    assert store.conversation_flags("alice") == {}
+    store.close()
+
+
 def test_message_search_and_local_delete(tmp_path):
     store = LocalStore(tmp_path / "local.db")
     first = store.queue("alice", "bob", "رسالة عن القهوة")

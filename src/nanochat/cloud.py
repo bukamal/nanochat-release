@@ -40,6 +40,7 @@ class SupabaseAPI:
         self.on_session_changed = None
         self.crypto = None
         self._public_keys: dict[str, str] = {}
+        self.last_received: list[dict] = []
         self.http = httpx.AsyncClient(timeout=20, transport=transport)
 
     @property
@@ -175,7 +176,9 @@ class SupabaseAPI:
                            peer_id=message["peer"], message_body=body)
             store.mark_sent(account, message["id"])
         messages = await self.rpc("inbox")
+        self.last_received = []
         for message in messages:
+            self.last_received.append(message)
             body = message["body"]
             if self.crypto is not None and is_encrypted(body):
                 try:

@@ -163,6 +163,35 @@ def test_fly_map_and_ocean_render_and_animate(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_chat_list_filters_search_and_flags_render(tmp_path, monkeypatch):
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(Page())
+    app.finish_onboarding()
+    app.api.session = {"user": {"id": "alice"}}
+    app.profile = {"nano_id": 10000000}
+    app.contacts = [
+        {"id": "bob", "nano_id": 10000001, "display_name": "Bob", "status": "accepted", "incoming": True},
+        {"id": "carol", "nano_id": 10000002, "display_name": "Carol", "status": "accepted", "incoming": True},
+    ]
+    app.store.save_draft("alice", "bob", "مسودة")
+    app.store.set_conversation_flag("alice", "bob", "pinned", True)
+    app.store.set_conversation_flag("alice", "carol", "muted", True)
+    app.store.queue("alice", "bob", "رسالة عن السفر")
+    app.tab = 0
+    app.render()
+    assert app.content.controls
+    for filter_name in ["unread", "pinned", "muted", "archived", "all"]:
+        app.chat_filter = filter_name
+        app.render()
+        assert app.content.controls
+    app.chat_search = "السفر"
+    app.render()
+    assert app.content.controls
+    app.store.close()
+
+
 def test_wide_layout_splits_chat_list_and_conversation(tmp_path, monkeypatch):
     monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)

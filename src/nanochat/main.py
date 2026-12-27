@@ -153,6 +153,8 @@ class NanoChat:
         self.recording_elapsed = 0
         self.recording_label: ft.Text | None = None
         self._recording_token = 0
+        self.chat_filter = "all"
+        self.chat_search = ""
         self.wide = (getattr(self.page, "width", 0) or 0) >= 900
         self._fly_plane: ft.Control | None = None
         self._wave_controls: list[ft.Control] = []
@@ -531,29 +533,92 @@ class NanoChat:
         self.onboarding_step = 0
         self.render()
 
-    def _chat_list_controls(self) -> list[ft.Control]:
-        controls: list[ft.Control] = [self.card(
-            "مساحتك الخاصة", "دوّن أفكارك محلياً؛ تعمل هذه المساحة دون حساب أو إنترنت.",
-            ft.Icons.BOOKMARK_OUTLINE, [ft.TextButton("فتح الرسائل المحفوظة", on_click=self.show_notes)],
-        )]
-        if not self.api.user_id:
+    def _chat_filter_chip(self, key: str, label: str) -> ft.Control:
+        active = self.chat_filter == key
+
+        def select(_):
+            self.chat_filter = key
+            self.render()
+
+        return ft.Container(
+            ft.Text(label, size=12, color="white" if active else ft.Colors.ON_SURFACE),
+            bgcolor=theme.PRIMARY if active else ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            padding=ft.padding.symmetric(horizontal=12, vertical=6),
+            border_radius=16, on_click=select,
+        )
+
+    def _chat_list_panel(self) -> ft.Control:
+        header = ft.Container(
+            ft.Row([
+                ft.Text("المحادثات", size=21, weight=ft.FontWeight.BOLD, expand=True),
+                ft.IconButton(ft.Icons.BOOKMARK_OUTLINE, on_click=self.show_notes,
+                              tooltip="الرسائل المحفوظة"),
+                ft.IconButton(ft.Icons.REFRESH, on_click=self.refresh_click, tooltip="تحديث"),
+            ], spacing=4),
+            padding=ft.padding.symmetric(horizontal=12, vertical=6),
+            bgcolor=ft.Colors.SURFACE,
+        )
+        search_field = ft.TextField(
+            value=self.chat_search, hint_text="ابحث في المحادثات أو Nano ID",
+            expand=True, dense=True, border_radius=24,
+        )
+
+        async def apply_search(_):
+            async def action():
+                self.chat_search = search_field.value or ""
+                self.render()
+                query = self.chat_search.strip()
+                if query and self.api.user_id:
+                    self.search_results = await self.api.rpc("search_users", query=query)
+                    self.render()
+                elif not query:
+                    self.search_results = []
+                    self.render()
+            await self.perform(action)
+
+        def clear_search(_):
+            self.chat_search = ""
+            self.search_results = []
+            self.render()
+
+        search_row = ft.Container(
+            ft.Row([
+                search_field,
+                ft.IconButton(ft.Icons.SEARCH, on_click=apply_search, tooltip="بحث"),
+                *([ft.IconButton(ft.Icons.CLOSE, on_click=clear_search, tooltip="مسح")] if self.chat_search else []),
+            ], spacing=4),
+            padding=ft.padding.symmetric(horizontal=12, vertical=4),
+            bgcolor=ft.Colors.SURFACE,
+        )
+        filters = ft.Container(
+            ft.Row([
+                self._chat_filter_chip("all", "الكل"),
+                self._chat_filter_chip("unread", "غير مقروء"),
+                self._chat_filter_chip("pinned", "مثبتة"),
+                self._chat_filter_chip("muted", "مكتومة"),
+                self._chat_filter_chip("archived", "أرشيف"),
+            ], spacing=8, scroll=ft.ScrollMode.AUTO),
+            padding=ft.padding.only(left=12, right=12, top=4, bottom=8),
+            bgcolor=ft.Colors.SURFACE,
+            border=ft.border.only(bottom=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
+        )
+        body = ft.ListView(
+            controls=self._chat_list_body_controls(), expand=True,
+            spacing=8, padding=ft.padding.symmetric(horizontal=12, vertical=10),
+        )
+        return ft.Column([header, search_row, filters, body], expand=True, spacing=0)
+
+    def _chat_list_body_controls(self) -> list[ft.Control]:
+        controls: list[ft.Control] = []
+        account = self.api.user_id
+        if not account:
             controls.append(self.card(
                 "ابدأ محادثتك الأولى", "سجّل الدخول ثم ابحث بمعرّف Nano ID أو اسم المستخدم.",
                 ft.Icons.CHAT_OUTLINED, [ft.FilledButton("تسجيل الدخول", on_click=self.go_account)],
             ))
             return controls
-        query = ft.TextField(label="Nano ID أو @username", expand=True, max_length=24)
-
-        async def search(_):
-            async def action():
-                self.search_results = await self.api.rpc("search_users", query=query.value or "")
-                self.render()
-            await self.perform(action)
-
-        controls.extend([
-            ft.Row([query, ft.IconButton(ft.Icons.SEARCH, on_click=search)]),
-            ft.TextButton("تحديث جهات الاتصال والرسائل", on_click=self.refresh_click),
-        ])
+        query = self.chat_search.strip()
+        contacts_by_id = {contact["id"]: contact for contact in self.contacts}
         for result in self.search_results:
             async def request(_, person=result):
                 async def action():
@@ -565,10 +630,27 @@ class NanoChat:
                 result["display_name"], f"Nano ID: {result['nano_id']}", ft.Icons.PERSON_ADD,
                 [ft.TextButton("طلب تواصل", on_click=request)],
             ))
-        account = self.api.user_id
-        for contact in self.contacts:
-            if contact["status"] == "accepted":
-                controls.append(self._accepted_contact_tile(account, contact))
+        if query:
+            matches = self.store.search_messages(account, query, limit=30)
+            if matches:
+                controls.append(ft.Text("نتائج البحث في الرسائل", size=13,
+                                        weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_400))
+                for message in matches:
+                    person = contacts_by_id.get(message["peer"])
+                    if not person:
+                        continue
+                    preview = self._message_preview(message["body"])
+                    if len(preview) > 90:
+                        preview = preview[:89] + "…"
+                    controls.append(self.card(
+                        person["display_name"],
+                        f"{preview} • {self._short_time(message['created_at'])}",
+                        ft.Icons.SEARCH,
+                        [ft.TextButton("فتح المحادثة", on_click=lambda _, p=person: self._open_conversation(p))],
+                    ))
+        pending = [contact for contact in self.contacts if contact["status"] != "accepted"]
+        for contact in pending:
+            if self.chat_filter in ("archived", "pinned", "muted"):
                 continue
             buttons = []
             if contact["status"] == "pending" and contact["incoming"]:
@@ -584,9 +666,54 @@ class NanoChat:
                 {"accepted": "صديق", "pending": "طلب تواصل معلق", "rejected": "طلب مرفوض"}[contact["status"]],
                 ft.Icons.PERSON_OUTLINE, [ft.Row(buttons)],
             ))
-        if not self.contacts:
-            controls.append(ft.Text("لا توجد جهات اتصال بعد. لن نعرض مستخدمين وهميين."))
+        flags = self.store.conversation_flags(account)
+        entries = []
+        for contact in self.contacts:
+            if contact["status"] != "accepted":
+                continue
+            flag = flags.get(contact["id"], {"pinned": False, "muted": False, "archived": False})
+            if flag.get("archived") and self.chat_filter != "archived":
+                continue
+            if self.chat_filter == "archived" and not flag.get("archived"):
+                continue
+            if self.chat_filter == "pinned" and not flag.get("pinned"):
+                continue
+            if self.chat_filter == "muted" and not flag.get("muted"):
+                continue
+            last = self.store.last_message(account, contact["id"])
+            unread = self.store.unread_count(account, contact["id"])
+            if self.chat_filter == "unread" and unread == 0:
+                continue
+            if query:
+                haystack = f"{contact['display_name']} {contact.get('nano_id', '')}".lower()
+                if query.lower() not in haystack:
+                    continue
+            entries.append((contact, last, unread, flag))
+        entries.sort(key=lambda item: item[1]["created_at"] if item[1] else "", reverse=True)
+        entries.sort(key=lambda item: (0 if item[3].get("pinned") else 1, 0 if item[2] else 1))
+        for contact, last, unread, flag in entries:
+            controls.append(self._accepted_contact_tile(account, contact, last, unread, flag))
+        if not entries and not pending and not query:
+            controls.append(ft.Text("لا توجد محادثات بعد. لن نعرض مستخدمين وهميين.",
+                                    color=ft.Colors.GREY_400))
+        elif not entries and query and not self.search_results:
+            controls.append(ft.Text("لا نتائج مطابقة", color=ft.Colors.GREY_400))
         return controls
+
+    def _open_conversation(self, contact: dict):
+        account = self.api.user_id
+        self.peer = contact
+        self.draft = self.store.draft(account, contact["id"]) if account else ""
+        self.icebreaker = ""
+        self._near_bottom = True
+        self.report_mode = False
+        self.reply_to = None
+        self.selected_message_id = None
+        self.search_mode = False
+        self.search_query = ""
+        self.render()
+        if hasattr(self.page, "run_task"):
+            self.page.run_task(self._mark_read(contact["id"]))
 
     def chat_view(self):
         if self.peer:
@@ -595,7 +722,11 @@ class NanoChat:
             else:
                 self.conversation_view()
             return
-        self.content.controls.extend(self._chat_list_controls())
+        self.content.scroll = None
+        self.content.spacing = 0
+        if hasattr(self, "content_container"):
+            self.content_container.padding = 0
+        self.content.controls.append(self._chat_list_panel())
 
     def _split_view(self):
         self.content.scroll = None
@@ -603,55 +734,89 @@ class NanoChat:
         if hasattr(self, "content_container"):
             self.content_container.padding = 0
         left = ft.Container(
-            ft.Column(self._chat_list_controls(), scroll=ft.ScrollMode.AUTO, spacing=10),
-            width=340, padding=12, bgcolor=ft.Colors.SURFACE,
+            self._chat_list_panel(),
+            width=340, bgcolor=ft.Colors.SURFACE,
             border=ft.border.only(right=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
         )
         right = ft.Container(self._conversation_layout(self.peer), expand=True)
         self.content.controls.append(ft.Row([left, right], expand=True, spacing=0))
 
-    def _accepted_contact_tile(self, account: str, contact: dict):
-        last = self.store.last_message(account, contact["id"])
-        unread = self.store.unread_count(account, contact["id"])
-        if last:
-            preview = ("أنت: " if last["outgoing"] else "") + self._message_text(last["body"]).replace("\n", " ")
-            if len(preview) > 48:
-                preview = preview[:47] + "…"
-            subtitle = preview
+    def _accepted_contact_tile(self, account: str, contact: dict,
+                               last: dict | None = None, unread: int | None = None,
+                               flags: dict | None = None):
+        if last is None:
+            last = self.store.last_message(account, contact["id"])
+        if unread is None:
+            unread = self.store.unread_count(account, contact["id"])
+        if flags is None:
+            flags = self.store.conversation_flags(account).get(
+                contact["id"], {"pinned": False, "muted": False, "archived": False}
+            )
+        draft = self.store.draft(account, contact["id"])
+        if draft:
+            preview = "مسودة: " + draft.replace("\n", " ")
+            subtitle_color = ft.Colors.TERTIARY
+        elif last:
+            preview = ("أنت: " if last["outgoing"] else "") + self._message_preview(last["body"]).replace("\n", " ")
+            subtitle_color = None
         else:
-            subtitle = "ابدأ المحادثة"
+            preview = "ابدأ المحادثة"
+            subtitle_color = ft.Colors.GREY_500
+        if len(preview) > 48:
+            preview = preview[:47] + "…"
+        subtitle = preview
 
-        def open_chat(_, person=contact):
-            self.peer = person
-            self.draft = self.store.draft(account, person["id"]) if account else ""
-            self.icebreaker = ""
-            self._near_bottom = True
-            self.report_mode = False
-            self.reply_to = None
-            self.selected_message_id = None
-            self.search_mode = False
-            self.search_query = ""
+        def set_flag(flag: str, value: bool):
+            def handler(_):
+                self.store.set_conversation_flag(account, contact["id"], flag, value)
+                self.render()
+            return handler
+
+        def mark_read(_):
+            self.store.mark_seen(account, contact["id"])
             self.render()
-            if hasattr(self.page, "run_task"):
-                self.page.run_task(self._mark_read(person["id"]))
 
+        menu_items = [
+            ft.PopupMenuItem(
+                text="إلغاء التثبيت" if flags.get("pinned") else "تثبيت",
+                icon=ft.Icons.PUSH_PIN, on_click=set_flag("pinned", not flags.get("pinned")),
+            ),
+            ft.PopupMenuItem(
+                text="إلغاء الكتم" if flags.get("muted") else "كتم الإشعارات",
+                icon=ft.Icons.NOTIFICATIONS_OFF, on_click=set_flag("muted", not flags.get("muted")),
+            ),
+            ft.PopupMenuItem(
+                text="إلغاء الأرشفة" if flags.get("archived") else "أرشفة",
+                icon=ft.Icons.ARCHIVE, on_click=set_flag("archived", not flags.get("archived")),
+            ),
+        ]
+        if unread:
+            menu_items.append(ft.PopupMenuItem(text="تحديد كمقروء", icon=ft.Icons.DONE_ALL, on_click=mark_read))
         badge = ft.Container(
             ft.Text(str(unread), color="white", size=11, weight=ft.FontWeight.BOLD),
             bgcolor=theme.PRIMARY, border_radius=10,
             padding=ft.padding.symmetric(horizontal=7, vertical=2),
         )
+        indicator_row = ft.Row([
+            *([ft.Icon(ft.Icons.PUSH_PIN, size=13, color=theme.PRIMARY)] if flags.get("pinned") else []),
+            *([ft.Icon(ft.Icons.NOTIFICATIONS_OFF, size=13, color=ft.Colors.GREY_400)] if flags.get("muted") else []),
+        ], spacing=4, alignment=ft.MainAxisAlignment.END)
         tile = ft.Card(ft.Container(ft.Row([
             self._avatar(contact["display_name"]),
             ft.Column([
-                ft.Text(contact["display_name"], weight=ft.FontWeight.BOLD, size=16),
-                ft.Text(subtitle, size=12, max_lines=1),
+                ft.Text(contact["display_name"], weight=ft.FontWeight.BOLD, size=16, max_lines=1),
+                ft.Text(subtitle, size=12, max_lines=1, color=subtitle_color),
             ], expand=True, spacing=2),
             ft.Column([
-                ft.Text(self._short_time(last["created_at"]) if last else "", size=10),
+                ft.Row([
+                    ft.Text(self._short_time(last["created_at"]) if last else "", size=10),
+                    ft.PopupMenuButton(icon=ft.Icons.MORE_VERT, items=menu_items, icon_size=18),
+                ], spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                indicator_row,
                 badge if unread else ft.Container(),
-            ], horizontal_alignment=ft.CrossAxisAlignment.END, spacing=4),
-        ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            padding=14, border_radius=20, on_click=open_chat),
+            ], horizontal_alignment=ft.CrossAxisAlignment.END, spacing=2),
+        ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=12, border_radius=20, on_click=lambda _: self._open_conversation(contact)),
         )
         return tile
 
@@ -690,11 +855,20 @@ class NanoChat:
     def _message_text(body: str) -> str:
         media = NanoChat._media_descriptor(body)
         if media:
+            if str(media.get("mime") or "").startswith("audio/"):
+                return "🎙️ رسالة صوتية"
             return f"📎 {media.get('name') or 'ملف'}"
         reply = NanoChat._reply_descriptor(body)
         if reply:
             return reply["text"]
         return body
+
+    @staticmethod
+    def _message_preview(body: str) -> str:
+        reply = NanoChat._reply_descriptor(body)
+        if reply:
+            return f"↩ {reply['text']}"
+        return NanoChat._message_text(body)
 
     @staticmethod
     def _media_cache_path(media: dict) -> Path:
@@ -2337,7 +2511,13 @@ class NanoChat:
                         self.render()
                     else:
                         self._refresh_unread_badge()
-                    self._notify_new_messages(received)
+                    muted = {
+                        peer for peer, flags in self.store.conversation_flags(self.api.user_id).items()
+                        if flags.get("muted")
+                    }
+                    incoming = getattr(self.api, "last_received", [])
+                    if not incoming or any(message.get("sender_id") not in muted for message in incoming):
+                        self._notify_new_messages(received)
                 delay = 3 if self.peer or self.tab in (0, 1) else 8
             except CloudError:
                 delay = min(delay * 2, 120)

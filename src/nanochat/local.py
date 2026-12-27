@@ -52,6 +52,12 @@ class LocalStore:
                 account TEXT NOT NULL, peer TEXT NOT NULL, body TEXT NOT NULL,
                 updated_at TEXT NOT NULL, PRIMARY KEY(account,peer)
             );
+            CREATE TABLE IF NOT EXISTS conversation_settings (
+                account TEXT NOT NULL, peer TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0, muted INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
+                PRIMARY KEY(account,peer)
+            );
         """)
         # Upgrade databases created before the seen flag existed.
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(messages)")}
@@ -62,7 +68,7 @@ class LocalStore:
         if "read_at" not in columns:
             self.db.execute("ALTER TABLE messages ADD COLUMN read_at TEXT")
         self._encrypt_legacy_rows()
-        self.db.execute("PRAGMA user_version=6")
+        self.db.execute("PRAGMA user_version=7")
 
     @staticmethod
     def _load_key(path: Path, key_path: Path | None) -> bytes:
@@ -247,6 +253,38 @@ class LocalStore:
             rows = self.db.execute("SELECT * FROM notes ORDER BY created_at DESC")
             return [self._decrypt_row(row) for row in rows]
 
+    def set_conversation_flag(self, account: str, peer: str, flag: str, value: bool) -> None:
+        if flag not in ("pinned", "muted", "archived"):
+            raise ValueError("إعداد محادثة غير صالح")
+        with self._lock, self.db:
+            now = self.timestamp()
+            self.db.execute(
+                "INSERT INTO conversation_settings(account,peer,pinned,muted,archived,updated_at) "
+                "VALUES (?,?,?,?,?,?) ON CONFLICT(account,peer) DO UPDATE SET "
+                "pinned = CASE WHEN ?='pinned' THEN ? ELSE pinned END, "
+                "muted = CASE WHEN ?='muted' THEN ? ELSE muted END, "
+                "archived = CASE WHEN ?='archived' THEN ? ELSE archived END, "
+                "updated_at = excluded.updated_at",
+                (account, peer, int(flag == "pinned" and value), int(flag == "muted" and value),
+                 int(flag == "archived" and value), now,
+                 flag, int(value), flag, int(value), flag, int(value)),
+            )
+
+    def conversation_flags(self, account: str) -> dict[str, dict]:
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT peer, pinned, muted, archived FROM conversation_settings WHERE account=?",
+                (account,),
+            )
+            return {
+                row["peer"]: {
+                    "pinned": bool(row["pinned"]),
+                    "muted": bool(row["muted"]),
+                    "archived": bool(row["archived"]),
+                }
+                for row in rows
+            }
+
     def save_draft(self, account: str, peer: str, body: str) -> None:
         body = body.strip()
         with self._lock, self.db:
@@ -338,6 +376,7 @@ class LocalStore:
             self.db.execute("DELETE FROM messages WHERE account=?", (account,))
             self.db.execute("DELETE FROM bottles WHERE account=?", (account,))
             self.db.execute("DELETE FROM drafts WHERE account=?", (account,))
+            self.db.execute("DELETE FROM conversation_settings WHERE account=?", (account,))
 
     def close(self) -> None:
         with self._lock:

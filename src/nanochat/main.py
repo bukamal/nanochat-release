@@ -3,6 +3,7 @@
 import asyncio
 import random
 from datetime import datetime
+from pathlib import Path
 
 import flet as ft
 
@@ -75,7 +76,7 @@ class NanoChat:
         header = ft.Container(
             content=ft.Column([
                 ft.Row([
-                    ft.Icon(ft.Icons.SEND_ROUNDED, color="white", size=32),
+                    ft.Image(src="logo.png", width=44, height=44, fit=ft.ImageFit.CONTAIN),
                     ft.Column([ft.Text("NanoChat", size=26, weight=ft.FontWeight.BOLD, color="white"),
                                ft.Text("العالم أقرب مما تتخيل", color="white", size=12)], expand=True),
                     ft.IconButton(ft.Icons.DARK_MODE_OUTLINED, icon_color="white", on_click=self.toggle_theme),
@@ -512,6 +513,7 @@ class NanoChat:
         self.render()
 
     def account_view(self):
+        self.content.controls.append(ft.Image(src="logo.png", width=76, height=76, fit=ft.ImageFit.CONTAIN))
         self.content.controls.append(ft.Text(f"NanoChat {__version__}", size=24, weight=ft.FontWeight.BOLD))
         if not self.settings.configured:
             self.content.controls.append(self.card(
@@ -689,7 +691,11 @@ def main(page: ft.Page):
 
 
 def run():
-    ft.app(target=main)
+    assets = Path(__file__).resolve().parent.parent / "assets"
+    if assets.is_dir():
+        ft.app(target=main, assets_dir=str(assets))
+    else:
+        ft.app(target=main)
 
 
 if __name__ == "__main__":

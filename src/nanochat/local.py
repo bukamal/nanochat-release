@@ -219,6 +219,28 @@ class LocalStore:
             rows = self.db.execute("SELECT * FROM notes ORDER BY created_at DESC")
             return [self._decrypt_row(row) for row in rows]
 
+    def get_secret(self, key: str, default: str = "") -> str:
+        with self._lock:
+            row = self.db.execute(
+                "SELECT value FROM app_settings WHERE key=?", (key,)
+            ).fetchone()
+            if not row:
+                return default
+            value = self._decrypt(row["value"])
+            return value if isinstance(value, str) else default
+
+    def set_secret(self, key: str, value: str) -> None:
+        with self._lock, self.db:
+            self.db.execute(
+                "INSERT INTO app_settings(key,value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, self._encrypt(value)),
+            )
+
+    def delete_setting(self, key: str) -> None:
+        with self._lock, self.db:
+            self.db.execute("DELETE FROM app_settings WHERE key=?", (key,))
+
     def get_setting(self, key: str, default: str = "") -> str:
         with self._lock:
             row = self.db.execute(

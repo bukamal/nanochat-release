@@ -183,6 +183,45 @@ def test_media_descriptor_controls_render(tmp_path, monkeypatch):
     app.store.close()
 
 
+class Storage:
+    def __init__(self):
+        self.data = {}
+
+    def set(self, key, value):
+        self.data[key] = value
+        return True
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def remove(self, key):
+        self.data.pop(key, None)
+        return True
+
+
+def test_session_persists_in_client_storage_and_sqlite_fallbacks(tmp_path, monkeypatch):
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    page = Page()
+    page.client_storage = Storage()
+    app = NanoChat(page)
+    app._save_session({"refresh_token": "tok-storage"})
+    app._session_path().unlink(missing_ok=True)
+    app.store.delete_setting("session.json")
+    assert app._load_refresh_token() == "tok-storage"
+    app.store.set_secret("session.json", "tok-sqlite")
+    page.client_storage.data.clear()
+    app._session_path().unlink(missing_ok=True)
+    assert app._load_refresh_token() == "tok-sqlite"
+    app.store.close()
+    reopened = NanoChat(Page())
+    assert reopened._load_refresh_token() == "tok-sqlite"
+    reopened._forget_session()
+    assert reopened._load_refresh_token() == ""
+    reopened.store.close()
+
+
 def test_session_file_persists_and_forgets(tmp_path, monkeypatch):
     monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)

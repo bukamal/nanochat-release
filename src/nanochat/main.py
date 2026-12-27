@@ -277,30 +277,82 @@ class NanoChat:
             temp.replace(path)
         except OSError:
             pass
+        try:
+            self.store.set_secret(SESSION_FILE, token)
+        except Exception:
+            pass
+        storage = getattr(self.page, "client_storage", None)
+        if storage is not None:
+            try:
+                storage.set(SESSION_FILE, token)
+            except Exception:
+                pass
 
-    def _load_refresh_token(self) -> str:
+    def _load_refresh_tokens(self) -> list[str]:
+        tokens: list[str] = []
+        storage = getattr(self.page, "client_storage", None)
+        if storage is not None:
+            try:
+                value = storage.get(SESSION_FILE)
+                if isinstance(value, str) and value:
+                    tokens.append(value)
+            except Exception:
+                pass
+        try:
+            value = self.store.get_secret(SESSION_FILE)
+            if value and value not in tokens:
+                tokens.append(value)
+        except Exception:
+            pass
         try:
             data = json.loads(self._session_path().read_text(encoding="utf-8"))
-            return data.get("refresh_token") or ""
+            value = data.get("refresh_token") or ""
+            if value and value not in tokens:
+                tokens.append(value)
         except (OSError, ValueError):
-            return ""
+            pass
+        return tokens
+
+    def _load_refresh_token(self) -> str:
+        tokens = self._load_refresh_tokens()
+        return tokens[0] if tokens else ""
 
     def _forget_session(self):
         try:
             self._session_path().unlink()
         except OSError:
             pass
+        try:
+            self.store.delete_setting(SESSION_FILE)
+        except Exception:
+            pass
+        storage = getattr(self.page, "client_storage", None)
+        if storage is not None:
+            try:
+                storage.remove(SESSION_FILE)
+            except Exception:
+                pass
 
     async def restore_session(self):
         if not self.settings.configured:
             return
-        token = self._load_refresh_token()
-        if not token:
+        tokens = self._load_refresh_tokens()
+        if not tokens:
             return
-        try:
-            await self.api.restore_session(token)
-        except CloudError as exc:
-            if exc.auth_invalid:
+        restored = False
+        auth_failed = False
+        for token in tokens:
+            try:
+                await self.api.restore_session(token)
+                restored = True
+                break
+            except CloudError as exc:
+                if exc.auth_invalid:
+                    auth_failed = True
+                    continue
+                return
+        if not restored:
+            if auth_failed:
                 self._forget_session()
             return
         self.render()

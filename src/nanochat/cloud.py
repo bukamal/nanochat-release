@@ -174,5 +174,17 @@ class SupabaseAPI:
             await self.rpc("ack_message", message_id=message["id"])
         return len(messages)
 
+    async def sync_receipts(self, store) -> int:
+        account = self.user_id
+        if not account:
+            return 0
+        statuses = await self.rpc("outbox_status")
+        count = 0
+        for row in statuses or []:
+            if row.get("delivered_at") or row.get("read_at"):
+                store.mark_delivery(account, row["id"], row.get("delivered_at"), row.get("read_at"))
+                count += 1
+        return count
+
     async def close(self):
         await self.http.aclose()

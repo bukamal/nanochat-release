@@ -33,6 +33,7 @@ class LocalStore:
                 body TEXT NOT NULL, outgoing INTEGER NOT NULL,
                 state TEXT NOT NULL CHECK(state IN ('pending','sent','received')),
                 created_at TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0,
+                delivered_at TEXT, read_at TEXT,
                 PRIMARY KEY(account,id)
             );
             CREATE INDEX IF NOT EXISTS messages_peer ON messages(account,peer,created_at);
@@ -52,8 +53,12 @@ class LocalStore:
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(messages)")}
         if "seen" not in columns:
             self.db.execute("ALTER TABLE messages ADD COLUMN seen INTEGER NOT NULL DEFAULT 0")
+        if "delivered_at" not in columns:
+            self.db.execute("ALTER TABLE messages ADD COLUMN delivered_at TEXT")
+        if "read_at" not in columns:
+            self.db.execute("ALTER TABLE messages ADD COLUMN read_at TEXT")
         self._encrypt_legacy_rows()
-        self.db.execute("PRAGMA user_version=4")
+        self.db.execute("PRAGMA user_version=5")
 
     @staticmethod
     def _load_key(path: Path, key_path: Path | None) -> bytes:
@@ -141,6 +146,15 @@ class LocalStore:
             self.db.execute(
                 "UPDATE messages SET state='sent' WHERE account=? AND id=? AND outgoing=1",
                 (account, message_id),
+            )
+
+    def mark_delivery(self, account: str, message_id: str,
+                      delivered_at: str | None, read_at: str | None) -> None:
+        with self._lock, self.db:
+            self.db.execute(
+                "UPDATE messages SET delivered_at=coalesce(?, delivered_at), "
+                "read_at=coalesce(?, read_at) WHERE account=? AND id=? AND outgoing=1",
+                (delivered_at, read_at, account, message_id),
             )
 
     def pending(self, account: str) -> list[dict]:

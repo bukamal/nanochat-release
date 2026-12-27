@@ -22,6 +22,23 @@ def test_account_isolation_and_durable_outbox(tmp_path):
     store.close()
 
 
+def test_delivery_and_read_receipts_update_outgoing_only(tmp_path):
+    store = LocalStore(tmp_path / "local.db")
+    message_id = store.queue("alice", "bob", "hello")
+    store.mark_sent("alice", message_id)
+    store.mark_delivery("alice", message_id, "2026-12-27T10:00:00+00:00", None)
+    message = store.conversation("alice", "bob")[0]
+    assert message["delivered_at"] == "2026-12-27T10:00:00+00:00"
+    assert message["read_at"] is None
+    store.mark_delivery("alice", message_id, None, "2026-12-27T10:01:00+00:00")
+    message = store.conversation("alice", "bob")[0]
+    assert message["delivered_at"] == "2026-12-27T10:00:00+00:00"
+    assert message["read_at"] == "2026-12-27T10:01:00+00:00"
+    store.mark_delivery("bob", message_id, "x", "y")
+    assert store.conversation("alice", "bob")[0]["read_at"] == "2026-12-27T10:01:00+00:00"
+    store.close()
+
+
 def test_duplicate_inbox_delivery_is_idempotent(tmp_path):
     store = LocalStore(tmp_path / "local.db")
     message = {"id": "one", "sender_id": "alice", "body": "hi", "created_at": "2026-12-23"}
@@ -221,6 +238,36 @@ def test_password_auth_and_update_password():
 
     asyncio.run(scenario())
     assert any(method == "PUT" and path == "/auth/v1/user" for method, path, _ in calls)
+
+
+def test_sync_receipts_updates_local_outbox(tmp_path):
+    import asyncio
+    import time
+
+    store = LocalStore(tmp_path / "local.db")
+    message_id = store.queue("bob", "alice", "hello")
+    store.mark_sent("bob", message_id)
+
+    def transport(request):
+        assert request.url.path == "/rest/v1/rpc/outbox_status"
+        return httpx.Response(200, json=[{
+            "id": message_id,
+            "delivered_at": "2026-12-27T10:00:00+00:00",
+            "read_at": "2026-12-27T10:01:00+00:00",
+        }])
+
+    async def scenario():
+        api = SupabaseAPI(Settings("https://example.supabase.co", "public"), httpx.MockTransport(transport))
+        api.session = {"user": {"id": "bob"}, "access_token": "test"}
+        api.expires_at = time.time() + 3600
+        assert await api.sync_receipts(store) == 1
+        await api.close()
+
+    asyncio.run(scenario())
+    message = store.conversation("bob", "alice")[0]
+    assert message["delivered_at"] == "2026-12-27T10:00:00+00:00"
+    assert message["read_at"] == "2026-12-27T10:01:00+00:00"
+    store.close()
 
 
 def test_friendly_errors():

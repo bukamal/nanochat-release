@@ -471,6 +471,8 @@ class NanoChat:
             self.draft = ""
             self.icebreaker = ""
             self.render()
+            if hasattr(self.page, "run_task"):
+                self.page.run_task(self._mark_read(person["id"]))
 
         badge = ft.Container(
             ft.Text(str(unread), color="white", size=11, weight=ft.FontWeight.BOLD),
@@ -492,6 +494,26 @@ class NanoChat:
         )
         self.content.controls.append(tile)
 
+    @staticmethod
+    def _message_state(message: dict) -> str:
+        if not message["outgoing"]:
+            return "محفوظة محلياً"
+        if message.get("read_at"):
+            return "قُرئت"
+        if message.get("delivered_at"):
+            return "وصلت إلى الجهاز"
+        return {"pending": "بانتظار الإرسال", "sent": "وصلت إلى خادم التسليم"}.get(
+            message["state"], message["state"]
+        )
+
+    async def _mark_read(self, peer_id: str):
+        if not self.api.user_id:
+            return
+        try:
+            await self.api.rpc("mark_read", peer_id=peer_id)
+        except CloudError:
+            pass
+
     def conversation_view(self):
         peer = self.peer
         account = self.api.user_id
@@ -507,12 +529,11 @@ class NanoChat:
         if self.icebreaker:
             self.content.controls.append(self.card("❄️ كسر الجليد", self.icebreaker, ft.Icons.LIGHTBULB_OUTLINE))
         for message in self.store.conversation(account, peer["id"]):
-            label = {"pending": "بانتظار الإرسال", "sent": "وصلت إلى خادم التسليم", "received": "محفوظة محلياً"}
             self.content.controls.append(ft.Container(
                 ft.Column([
                     ft.Text(message["body"], selectable=True),
                     ft.Row([
-                        ft.Text(label[message["state"]], size=10),
+                        ft.Text(self._message_state(message), size=10),
                         ft.Text(self._short_time(message["created_at"]), size=10),
                     ], spacing=6),
                 ]),
@@ -934,6 +955,8 @@ class NanoChat:
         self.nav.selected_index = 0
         self.notice("وجدنا لك رفيق رحلة! ابدأ الحديث")
         self.render()
+        if hasattr(self.page, "run_task"):
+            self.page.run_task(self._mark_read(partner["id"]))
 
     def go_account(self, _):
         self.tab = 3
@@ -1454,6 +1477,12 @@ class NanoChat:
             self.busy = True
             try:
                 received = await self.api.sync(self.store)
+                try:
+                    await self.api.sync_receipts(self.store)
+                except CloudError:
+                    pass
+                if self.peer and received:
+                    await self._mark_read(self.peer["id"])
                 if self.trip_waiting:
                     partners = await self.api.rpc("find_trip", trip_language=self.trip_language,
                                                   trip_interest=self.trip_interest)

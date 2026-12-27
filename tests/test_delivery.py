@@ -108,3 +108,45 @@ def test_message_validation_and_configuration(tmp_path):
     with pytest.raises(ValueError):
         Settings("https://example.com", "sb_secret_example").validate()
     store.close()
+
+
+def test_unread_and_last_message(tmp_path):
+    store = LocalStore(tmp_path / "local.db")
+    incoming = {"id": "m1", "sender_id": "alice", "body": "hi", "created_at": "2026-12-23T10:00:00+00:00"}
+    store.receive("bob", incoming)
+    store.receive("bob", {**incoming, "id": "m2", "body": "second"})
+    assert store.unread_count("bob", "alice") == 2
+    assert store.last_message("bob", "alice")["body"] == "second"
+    store.mark_seen("bob", "alice")
+    assert store.unread_count("bob", "alice") == 0
+    store.queue("bob", "alice", "reply")
+    assert store.unread_count("bob", "alice") == 0
+    assert store.conversation("bob", "alice")[-1]["outgoing"] == 1
+    store.close()
+
+
+def test_upgrades_old_messages_table(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.executescript("""CREATE TABLE messages (
+        account TEXT NOT NULL, id TEXT NOT NULL, peer TEXT NOT NULL, body TEXT NOT NULL,
+        outgoing INTEGER NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL,
+        PRIMARY KEY(account,id));
+        CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT NOT NULL, created_at TEXT NOT NULL);""")
+    db.execute("INSERT INTO messages VALUES ('a','m1','b','old',0,'received','2026-01-01')")
+    db.commit()
+    db.close()
+    store = LocalStore(path)
+    assert store.unread_count("a", "b") == 1
+    assert store.conversation("a", "b")[0]["seen"] == 0
+    store.close()
+
+
+def test_friendly_errors():
+    from nanochat.cloud import friendly_error
+
+    assert "محاولات كثيرة" in friendly_error(429)
+    assert "الجلسة" in friendly_error(401)
+    assert "مؤقتة" in friendly_error(503)

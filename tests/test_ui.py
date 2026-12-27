@@ -215,6 +215,9 @@ def test_reply_search_and_message_actions_render(tmp_path, monkeypatch):
     app.reply_to = {"id": original_id, "preview": "الرسالة الأصلية"}
     app.render()
     assert app.content.controls
+    app.store.queue("alice", "bob", "رسالة جديدة")
+    assert app._refresh_conversation_messages() is True
+    assert app.message_list is not None
     app.store.close()
 
 

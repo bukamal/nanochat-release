@@ -877,45 +877,9 @@ class NanoChat:
             ft.Container(ft.Divider(color=ft.Colors.OUTLINE_VARIANT), expand=True),
         ], spacing=8)
 
-    def conversation_view(self):
-        self.content.scroll = None
-        self.content.spacing = 0
-        if hasattr(self, "content_container"):
-            self.content_container.padding = 0
-        self.content.controls.append(self._conversation_layout(self.peer))
-
-    def _conversation_layout(self, peer):
-        account = self.api.user_id
-        unread = self.store.unread_count(account, peer["id"]) if account else 0
-        if account:
-            self.store.mark_seen(account, peer["id"])
-        all_messages = self.store.conversation(account, peer["id"]) if account else []
+    def _message_bubbles(self, messages: list[dict], all_messages: list[dict],
+                         unread: int = 0, query: str = "") -> list[ft.Control]:
         reply_lookup = {message["id"]: message for message in all_messages}
-        query = self.search_query.strip().lower()
-        messages = all_messages
-        if query:
-            messages = [
-                message for message in all_messages
-                if query in self._message_text(message["body"]).lower()
-            ]
-
-        def messages_scrolled(event):
-            self._near_bottom = (event.max_scroll_extent - event.pixels) < 140
-            if self.message_list is not None:
-                self.message_list.auto_scroll = self._near_bottom
-            if self.jump_button is not None:
-                self.jump_button.visible = not self._near_bottom
-                self.page.update()
-
-        def jump_latest(_):
-            self._near_bottom = True
-            if self.message_list is not None:
-                self.message_list.auto_scroll = True
-                self.message_list.scroll_to(offset=10**9, duration=250)
-            if self.jump_button is not None:
-                self.jump_button.visible = False
-            self.page.update()
-
         bubbles: list[ft.Control] = []
         if self.icebreaker:
             bubbles.append(self.card("❄️ كسر الجليد", self.icebreaker, ft.Icons.LIGHTBULB_OUTLINE))
@@ -984,6 +948,68 @@ class NanoChat:
             bubbles.append(bubble)
             previous = message
 
+        return bubbles
+
+    def conversation_view(self):
+        self.content.scroll = None
+        self.content.spacing = 0
+        if hasattr(self, "content_container"):
+            self.content_container.padding = 0
+        self.content.controls.append(self._conversation_layout(self.peer))
+
+    def _refresh_conversation_messages(self) -> bool:
+        if not self.peer or self.message_list is None:
+            return False
+        account = self.api.user_id
+        if account:
+            self.store.mark_seen(account, self.peer["id"])
+        all_messages = self.store.conversation(account, self.peer["id"]) if account else []
+        query = self.search_query.strip().lower()
+        messages = all_messages
+        if query:
+            messages = [
+                message for message in all_messages
+                if query in self._message_text(message["body"]).lower()
+            ]
+        self.message_list.controls = self._message_bubbles(messages, all_messages, 0, query)
+        self.message_list.auto_scroll = self._near_bottom
+        if self.jump_button is not None:
+            self.jump_button.visible = not self._near_bottom
+        self.page.update()
+        return True
+
+    def _conversation_layout(self, peer):
+        account = self.api.user_id
+        unread = self.store.unread_count(account, peer["id"]) if account else 0
+        if account:
+            self.store.mark_seen(account, peer["id"])
+        all_messages = self.store.conversation(account, peer["id"]) if account else []
+        query = self.search_query.strip().lower()
+        messages = all_messages
+        if query:
+            messages = [
+                message for message in all_messages
+                if query in self._message_text(message["body"]).lower()
+            ]
+
+        def messages_scrolled(event):
+            self._near_bottom = (event.max_scroll_extent - event.pixels) < 140
+            if self.message_list is not None:
+                self.message_list.auto_scroll = self._near_bottom
+            if self.jump_button is not None:
+                self.jump_button.visible = not self._near_bottom
+                self.page.update()
+
+        def jump_latest(_):
+            self._near_bottom = True
+            if self.message_list is not None:
+                self.message_list.auto_scroll = True
+                self.message_list.scroll_to(offset=10**9, duration=250)
+            if self.jump_button is not None:
+                self.jump_button.visible = False
+            self.page.update()
+
+        bubbles = self._message_bubbles(messages, all_messages, unread, query)
         composer = ft.TextField(
             label="اكتب رسالة مشفرة…", multiline=True, min_lines=1, max_lines=5,
             max_length=4000, expand=True, value=self.draft, filled=True,
@@ -1019,9 +1045,11 @@ class NanoChat:
                 self.reply_to = None
                 self.selected_message_id = None
                 self._near_bottom = True
-                self.render()
+                if not self._refresh_conversation_messages():
+                    self.render()
                 await self.api.sync(self.store)
-                self.render()
+                if not self._refresh_conversation_messages():
+                    self.render()
             await self.perform(action)
 
         async def unfriend(_):
@@ -2130,7 +2158,9 @@ class NanoChat:
                     if partners:
                         await self._trip_found(partners[0])
                 if received:
-                    if self.tab == 0 or self.peer:
+                    if self.peer and self.tab == 0:
+                        self._refresh_conversation_messages()
+                    elif self.tab == 0:
                         self.render()
                     else:
                         self._refresh_unread_badge()

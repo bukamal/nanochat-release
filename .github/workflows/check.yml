@@ -24,7 +24,7 @@ jobs:
       PGPASSWORD: nanochat_ci_only
     steps:
       - uses: actions/checkout@v4
-      - run: psql -h localhost -U postgres -d nanochat_test -v ON_ERROR_STOP=1 -f tests/sql_bootstrap.sql -f supabase/migrations/202612230001_core.sql -f supabase/migrations/202612270001_contacts_trips.sql -f supabase/migrations/202612270002_account_passport.sql -f tests/sql_delivery.sql -f tests/sql_features.sql
+      - run: psql -h localhost -U postgres -d nanochat_test -v ON_ERROR_STOP=1 -f tests/sql_bootstrap.sql -f supabase/migrations/202612230001_core.sql -f supabase/migrations/202612270001_contacts_trips.sql -f supabase/migrations/202612270002_account_passport.sql -f supabase/migrations/202612270003_e2ee.sql -f tests/sql_delivery.sql -f tests/sql_features.sql -f tests/sql_e2ee.sql
   python:
     runs-on: ubuntu-latest
     steps:

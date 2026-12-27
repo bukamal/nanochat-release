@@ -1,6 +1,8 @@
 import flet as ft
 
-from nanochat.main import NanoChat
+from nanochat.main import (
+    MAP_HEIGHT, MAP_WIDTH, ONBOARDING_PAGES, NanoChat, bottle_position, city_by_name, route_point,
+)
 
 
 class Page:
@@ -26,6 +28,7 @@ def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):
     monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
     app = NanoChat(Page())
     app.start()
+    app.finish_onboarding()
     for tab in range(4):
         app.tab = tab
         app.render()
@@ -59,6 +62,78 @@ def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_onboarding_completes_and_persists(tmp_path, monkeypatch):
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(Page())
+    assert app.onboarding_step == 0
+    app.start()
+    assert app.onboarding_step == 0
+    for _ in range(len(ONBOARDING_PAGES)):
+        app.next_onboarding(None)
+    assert app.onboarding_step is None
+    assert app.store.get_setting("onboarding_done") == "1"
+    assert app.tab == 3
+    app.store.close()
+    reopened = NanoChat(Page())
+    assert reopened.onboarding_step is None
+    reopened.store.close()
+
+
+def test_login_modes_and_recovery_construct(tmp_path, monkeypatch):
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(Page())
+    app.finish_onboarding()
+    app.tab = 3
+    app.render()
+    assert app.login_mode == "otp"
+    app._set_login_mode("password")
+    app.render()
+    assert app.content.controls
+    app._start_recovery(None)
+    assert app.login_recovery is True
+    app.render()
+    assert app.content.controls
+    app.login_recovery_verified = True
+    app.render()
+    assert app.content.controls
+    app._set_login_mode("otp")
+    assert app.login_recovery is False
+    app.store.close()
+
+
+def test_fly_map_and_ocean_render_and_animate(tmp_path, monkeypatch):
+    import asyncio
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(Page())
+    app.finish_onboarding()
+    app.api.session = {"user": {"id": "alice"}}
+    app.profile = {"nano_id": 10000000}
+    app.store.save_bottle("alice", "bottle-1", "رسالة عائمة")
+    app.tab = 2
+    app.render()
+    assert app._fly_plane is not None
+    assert len(app._wave_controls) == 3
+    assert app.store.bottles("alice")[0]["body"] == "رسالة عائمة"
+    start = city_by_name(app.fly_departure)
+    end = city_by_name(app.fly_destination)
+    assert route_point(start, end, 0.0) == (start["x"], start["y"])
+    mid_x, mid_y = route_point(start, end, 0.5)
+    assert 0 <= mid_x <= 1 and mid_y <= 1
+    asyncio.run(app._animate_flight())
+    assert app.fly_progress == 1.0
+    x, y = bottle_position("bottle-1")
+    assert 0 < x < 1 and 0 < y < 1
+    assert MAP_WIDTH > 0 and MAP_HEIGHT > 0
+    app.store.close()
+
+
 def test_session_file_persists_and_forgets(tmp_path, monkeypatch):
     monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
@@ -71,6 +146,49 @@ def test_session_file_persists_and_forgets(tmp_path, monkeypatch):
     assert (session_path.stat().st_mode & 0o777) == 0o600
     app._forget_session()
     assert app._load_refresh_token() == ""
+    app.store.close()
+
+
+def test_restore_session_renders_logged_in_even_when_sync_fails(tmp_path, monkeypatch):
+    import asyncio
+
+    from nanochat.cloud import CloudError
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("NANOCHAT_SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("NANOCHAT_SUPABASE_KEY", "public")
+    app = NanoChat(Page())
+    app.finish_onboarding()
+
+    async def restore_ok(token):
+        app.api.session = {"user": {"id": "alice"}}
+        return {"user": {"id": "alice"}}
+
+    async def sync_fail(store):
+        raise CloudError("offline", 0)
+
+    async def fake_rpc(name, **params):
+        if name == "my_profile":
+            return [{"nano_id": 12345678, "public_key": app.identity.public_key}]
+        if name in ("contact_list", "story_feed", "blocked_users"):
+            return []
+        if name == "trip_passport":
+            return [{"trips": 0, "partners": 0}]
+        raise AssertionError(name)
+
+    app._save_session({"refresh_token": "tok-3"})
+    app.api.restore_session = restore_ok
+    app.api.sync = sync_fail
+    app.api.rpc = fake_rpc
+    app.tab = 3
+    app.render()
+    asyncio.run(app.restore_session())
+    assert app.api.user_id == "alice"
+    assert app.profile["nano_id"] == 12345678
+    assert app._load_refresh_token() == "tok-3"
+    texts = [control.value for control in app.content.controls if isinstance(control, ft.Text)]
+    assert any("Nano ID: 12345678" in str(value) for value in texts)
+    assert "استُعيدت جلستك" in app.status.value
     app.store.close()
 
 

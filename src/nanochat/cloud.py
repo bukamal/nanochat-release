@@ -87,6 +87,28 @@ class SupabaseAPI:
         )
         self._set_session(result)
 
+    async def sign_in_with_password(self, email: str, password: str):
+        result = await self._request(
+            "POST", "/auth/v1/token?grant_type=password", authenticated=False,
+            json={"email": email.strip(), "password": password},
+        )
+        self._set_session(result)
+
+    async def sign_up_password(self, email: str, password: str):
+        result = await self._request(
+            "POST", "/auth/v1/signup", authenticated=False,
+            json={"email": email.strip(), "password": password},
+        )
+        if isinstance(result, dict) and result.get("access_token"):
+            self._set_session(result)
+        return result
+
+    async def update_password(self, password: str):
+        await self._request(
+            "PUT", "/auth/v1/user",
+            json={"password": password},
+        )
+
     async def refresh(self):
         result = await self._request(
             "POST", "/auth/v1/token?grant_type=refresh_token", authenticated=False,

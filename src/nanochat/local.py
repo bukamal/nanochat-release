@@ -2,7 +2,7 @@
 
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -28,12 +28,20 @@ class LocalStore:
             CREATE TABLE IF NOT EXISTS notes (
                 id TEXT PRIMARY KEY, body TEXT NOT NULL, created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY, value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS bottles (
+                account TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL,
+                created_at TEXT NOT NULL, PRIMARY KEY(account,id)
+            );
+            CREATE INDEX IF NOT EXISTS bottles_account ON bottles(account,created_at);
         """)
         # Upgrade databases created before the seen flag existed.
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(messages)")}
         if "seen" not in columns:
             self.db.execute("ALTER TABLE messages ADD COLUMN seen INTEGER NOT NULL DEFAULT 0")
-        self.db.execute("PRAGMA user_version=2")
+        self.db.execute("PRAGMA user_version=3")
 
     @staticmethod
     def timestamp() -> str:
@@ -118,9 +126,52 @@ class LocalStore:
         with self._lock:
             return [dict(r) for r in self.db.execute("SELECT * FROM notes ORDER BY created_at DESC")]
 
+    def get_setting(self, key: str, default: str = "") -> str:
+        with self._lock:
+            row = self.db.execute(
+                "SELECT value FROM app_settings WHERE key=?", (key,)
+            ).fetchone()
+            return str(row["value"]) if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._lock, self.db:
+            self.db.execute(
+                "INSERT INTO app_settings(key,value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+
+    def save_bottle(self, account: str, bottle_id: str, body: str) -> None:
+        body = body.strip()
+        if not body or len(body) > 1000:
+            raise ValueError("الرسالة يجب أن تحتوي بين 1 و1000 حرف")
+        with self._lock, self.db:
+            self.db.execute(
+                "INSERT INTO bottles(account,id,body,created_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(account,id) DO NOTHING",
+                (account, str(bottle_id), body, self.timestamp()),
+            )
+
+    def bottles(self, account: str) -> list[dict]:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM bottles WHERE account=? AND created_at>=? "
+                "ORDER BY created_at DESC LIMIT 30",
+                (account, cutoff),
+            )
+            return [dict(r) for r in rows]
+
+    def remove_bottle(self, account: str, bottle_id: str) -> None:
+        with self._lock, self.db:
+            self.db.execute(
+                "DELETE FROM bottles WHERE account=? AND id=?", (account, str(bottle_id))
+            )
+
     def forget_account(self, account: str) -> None:
         with self._lock, self.db:
             self.db.execute("DELETE FROM messages WHERE account=?", (account,))
+            self.db.execute("DELETE FROM bottles WHERE account=?", (account,))
 
     def close(self) -> None:
         with self._lock:

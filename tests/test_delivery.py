@@ -144,6 +144,54 @@ def test_upgrades_old_messages_table(tmp_path):
     store.close()
 
 
+def test_settings_and_local_bottles(tmp_path):
+    store = LocalStore(tmp_path / "local.db")
+    assert store.get_setting("onboarding_done") == ""
+    store.set_setting("onboarding_done", "1")
+    assert store.get_setting("onboarding_done") == "1"
+    store.save_bottle("alice", "b1", "hello")
+    store.save_bottle("alice", "b1", "duplicate ignored")
+    assert len(store.bottles("alice")) == 1
+    assert store.bottles("alice")[0]["body"] == "hello"
+    assert store.bottles("bob") == []
+    store.remove_bottle("alice", "b1")
+    assert store.bottles("alice") == []
+    store.close()
+
+
+def test_password_auth_and_update_password():
+    import asyncio
+
+    calls = []
+
+    def transport(request):
+        calls.append((request.method, request.url.path, str(request.url)))
+        if request.url.path == "/auth/v1/token":
+            assert "grant_type=password" in str(request.url)
+            return httpx.Response(200, json={
+                "user": {"id": "bob"}, "access_token": "access",
+                "refresh_token": "refresh", "expires_in": 3600,
+            })
+        if request.url.path == "/auth/v1/user":
+            assert request.method == "PUT"
+            assert request.headers["Authorization"] == "Bearer access"
+            return httpx.Response(204)
+        if request.url.path == "/auth/v1/signup":
+            return httpx.Response(200, json={"user": {"id": "new"}})
+        raise AssertionError(request.url.path)
+
+    async def scenario():
+        api = SupabaseAPI(Settings("https://example.supabase.co", "public"), httpx.MockTransport(transport))
+        await api.sign_in_with_password("bob@example.com", "secret-pass")
+        assert api.user_id == "bob"
+        await api.update_password("new-secret-pass")
+        await api.sign_up_password("new@example.com", "secret-pass")
+        await api.close()
+
+    asyncio.run(scenario())
+    assert any(method == "PUT" and path == "/auth/v1/user" for method, path, _ in calls)
+
+
 def test_friendly_errors():
     from nanochat.cloud import friendly_error
 

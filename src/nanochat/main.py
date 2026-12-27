@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import math
 import random
 from datetime import datetime
 from pathlib import Path
@@ -25,6 +26,72 @@ ICEBREAKERS = [
     "ما الكتاب أو الفيلم الذي غيّر نظرتك للحياة؟",
 ]
 SESSION_FILE = "session.json"
+MAP_WIDTH = 360
+MAP_HEIGHT = 220
+DEFAULT_FLY_CITY = "الرياض"
+DEFAULT_FLY_DESTINATION = "لندن"
+ONBOARDING_PAGES = [
+    {
+        "title": "أهلاً بك في NanoChat",
+        "body": "مساحتك الخاصة للكتابة تعمل محلياً دون حساب، ثم تفتح لك عالماً من الأصدقاء حين تسجّل الدخول.",
+        "icon": ft.Icons.CHAT_BUBBLE_OUTLINE,
+        "accent": theme.PRIMARY,
+    },
+    {
+        "title": "رسائل خاصة فعلاً",
+        "body": "الرسائل النصية مشفرة من طرف إلى طرف بمفتاح جهازك؛ الخادم يمرر نصاً مشفراً ولا يقرأ محتواه.",
+        "icon": ft.Icons.SHIELD_OUTLINED,
+        "accent": theme.BLUE,
+    },
+    {
+        "title": "اكتشف العالم",
+        "body": "Nano Fly يرسم رحلتك على الخريطة ويطير بك نحو رفيق يتحدث لغتك واهتماماتك، وNano Ocean يرسل رسائلك مع العبوات.",
+        "icon": ft.Icons.PUBLIC,
+        "accent": theme.PURPLE,
+    },
+    {
+        "title": "ابدأ الآن",
+        "body": "سجّل الدخول برمز البريد أو بكلمة مرور، ثم ابحث بمعرّف Nano ID وابنِ صداقاتك الأولى.",
+        "icon": ft.Icons.FLIGHT_TAKEOFF,
+        "accent": theme.PRIMARY,
+    },
+]
+FLY_CITIES = [
+    {"name": "الرياض", "language": "العربية", "x": 0.61, "y": 0.52},
+    {"name": "القاهرة", "language": "العربية", "x": 0.55, "y": 0.45},
+    {"name": "دبي", "language": "العربية", "x": 0.64, "y": 0.52},
+    {"name": "الدار البيضاء", "language": "العربية", "x": 0.46, "y": 0.46},
+    {"name": "لندن", "language": "الإنجليزية", "x": 0.47, "y": 0.33},
+    {"name": "نيويورك", "language": "الإنجليزية", "x": 0.27, "y": 0.40},
+    {"name": "سيدني", "language": "الإنجليزية", "x": 0.86, "y": 0.77},
+    {"name": "باريس", "language": "الفرنسية", "x": 0.49, "y": 0.37},
+    {"name": "مونتريال", "language": "الفرنسية", "x": 0.28, "y": 0.35},
+    {"name": "إسطنبول", "language": "التركية", "x": 0.55, "y": 0.41},
+    {"name": "مدريد", "language": "الإسبانية", "x": 0.46, "y": 0.44},
+    {"name": "برلين", "language": "الألمانية", "x": 0.51, "y": 0.35},
+]
+
+
+def city_by_name(name: str) -> dict:
+    for city in FLY_CITIES:
+        if city["name"] == name:
+            return city
+    return FLY_CITIES[0]
+
+
+def route_point(start: dict, end: dict, progress: float) -> tuple[float, float]:
+    progress = max(0.0, min(1.0, progress))
+    x = start["x"] + (end["x"] - start["x"]) * progress
+    y = start["y"] + (end["y"] - start["y"]) * progress
+    y -= 0.10 * math.sin(math.pi * progress)
+    return x, y
+
+
+def bottle_position(bottle_id: str, index: int = 0) -> tuple[float, float]:
+    seed = sum(ord(char) for char in str(bottle_id)) + index * 17
+    x = 0.12 + ((seed * 37) % 76) / 100
+    y = 0.30 + ((seed * 53) % 42) / 100
+    return x, y
 
 
 class NanoChat:
@@ -49,6 +116,19 @@ class NanoChat:
         self.passport = {"trips": 0, "partners": 0}
         self.icebreaker = ""
         self.confirm_delete = False
+        self.onboarding_step = None if self.store.get_setting("onboarding_done") == "1" else 0
+        self.login_mode = "otp"
+        self.login_recovery = False
+        self.login_recovery_verified = False
+        self.login_email = ""
+        self.login_code_sent = False
+        self.fly_departure = self.store.get_setting("fly_departure", DEFAULT_FLY_CITY)
+        self.fly_destination = self.store.get_setting("fly_destination", DEFAULT_FLY_DESTINATION)
+        self.fly_progress = 0.0
+        self.ocean_selected: dict | None = None
+        self.ocean_phase = 0
+        self._fly_plane: ft.Control | None = None
+        self._wave_controls: list[ft.Control] = []
         self.api.on_session_changed = self._save_session
         self.draft = ""
         self.busy = False
@@ -90,6 +170,7 @@ class NanoChat:
             padding=22,
             border_radius=ft.border_radius.only(bottom_left=28, bottom_right=28),
         )
+        self.header = header
         p.add(ft.SafeArea(ft.Column([
             header,
             ft.Container(self.status, padding=ft.padding.symmetric(horizontal=20, vertical=6)),
@@ -98,6 +179,7 @@ class NanoChat:
         self.render()
         p.run_task(self.restore_session())
         p.run_task(self.sync_loop)
+        p.run_task(self.ocean_loop)
 
     def disconnected(self, _):
         self.connected = False
@@ -118,8 +200,11 @@ class NanoChat:
             return
         try:
             path = self._session_path()
-            path.write_text(json.dumps({"refresh_token": token}), encoding="utf-8")
-            path.chmod(0o600)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            temp = path.with_suffix(".tmp")
+            temp.write_text(json.dumps({"refresh_token": token}), encoding="utf-8")
+            temp.chmod(0o600)
+            temp.replace(path)
         except OSError:
             pass
 
@@ -148,11 +233,12 @@ class NanoChat:
             if exc.auth_invalid:
                 self._forget_session()
             return
+        self.render()
         try:
             await self.refresh_data()
             self.notice("مرحباً بعودتك إلى NanoChat")
         except CloudError:
-            pass
+            self.notice("استُعيدت جلستك، لكن تعذر تحديث البيانات الآن؛ سنعيد المحاولة لاحقاً")
 
     def toggle_theme(self, _):
         self.page.theme_mode = (
@@ -193,7 +279,9 @@ class NanoChat:
 
     def render(self):
         self.content.controls.clear()
-        if self.tab == 0:
+        if self.onboarding_step is not None:
+            self._onboarding_view()
+        elif self.tab == 0:
             self.chat_view()
         elif self.tab == 1:
             self.story_view()
@@ -201,7 +289,84 @@ class NanoChat:
             self.explore_view()
         else:
             self.account_view()
+        if self.onboarding_step is not None or self.tab != 2:
+            self._wave_controls = []
+        if self.onboarding_step is not None or self.tab != 2:
+            self._fly_plane = None
+        if hasattr(self, "nav"):
+            self.nav.visible = self.onboarding_step is None
+        if hasattr(self, "header"):
+            self.header.visible = self.onboarding_step is None
         self.page.update()
+
+    def _onboarding_view(self):
+        index = max(0, min(self.onboarding_step or 0, len(ONBOARDING_PAGES) - 1))
+        page = ONBOARDING_PAGES[index]
+        last = index == len(ONBOARDING_PAGES) - 1
+        dots = [
+            ft.Container(
+                width=24 if position == index else 10,
+                height=10,
+                border_radius=5,
+                bgcolor=page["accent"] if position == index else "#334155",
+            )
+            for position in range(len(ONBOARDING_PAGES))
+        ]
+        actions = []
+        if not last:
+            actions.append(ft.TextButton("تخطي", on_click=self.skip_onboarding))
+        actions.append(ft.FilledButton(
+            "ابدأ الآن" if last else "التالي",
+            icon=ft.Icons.CHECK if last else ft.Icons.ARROW_FORWARD,
+            on_click=self.next_onboarding,
+        ))
+        self.content.controls.extend([
+            ft.Container(
+                ft.Column([
+                    ft.Container(
+                        ft.Icon(page["icon"], size=54, color="white"),
+                        width=112, height=112, alignment=ft.alignment.center,
+                        border_radius=56, gradient=ft.LinearGradient(
+                            colors=[page["accent"], theme.BLUE, theme.PURPLE]
+                        ),
+                        shadow=ft.BoxShadow(blur_radius=24, color="#33000000"),
+                    ),
+                    ft.Text(page["title"], size=26, weight=ft.FontWeight.BOLD,
+                            text_align=ft.TextAlign.CENTER),
+                    ft.Text(page["body"], size=15, text_align=ft.TextAlign.CENTER),
+                    ft.Text(f"{index + 1} / {len(ONBOARDING_PAGES)}", size=12,
+                            color=ft.Colors.GREY_500),
+                ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=18),
+                padding=24, alignment=ft.alignment.center,
+            ),
+            ft.Row(dots, alignment=ft.MainAxisAlignment.CENTER, spacing=8),
+            ft.Row(actions, alignment=ft.MainAxisAlignment.CENTER, spacing=12),
+        ])
+
+    def next_onboarding(self, _):
+        if self.onboarding_step is None:
+            return
+        if self.onboarding_step >= len(ONBOARDING_PAGES) - 1:
+            self.finish_onboarding(_)
+            return
+        self.onboarding_step += 1
+        self.render()
+
+    def skip_onboarding(self, _):
+        self.finish_onboarding(_)
+
+    def finish_onboarding(self, _=None):
+        self.store.set_setting("onboarding_done", "1")
+        self.onboarding_step = None
+        if not self.api.user_id:
+            self.tab = 3
+            if hasattr(self, "nav"):
+                self.nav.selected_index = 3
+        self.render()
+
+    def restart_onboarding(self, _):
+        self.onboarding_step = 0
+        self.render()
 
     def chat_view(self):
         if self.peer:
@@ -424,42 +589,7 @@ class NanoChat:
 
     def explore_view(self):
         self._fly_card()
-        message = ft.TextField(label="رسالة إلى شخص في مكان ما", multiline=True, max_length=1000)
-
-        async def throw(_):
-            async def action():
-                await self.api.rpc("throw_bottle", message_body=message.value or "")
-                message.value = ""
-                self.notice("أبحرت عبوتك! تنتهي صلاحيتها خلال 7 أيام")
-            await self.perform(action)
-
-        async def pick(_):
-            async def action():
-                bottles = await self.api.rpc("pick_bottle")
-                self.bottle = bottles[0] if bottles else None
-                self.render()
-                if not bottles:
-                    self.notice("البحر هادئ الآن؛ لا توجد عبوات متاحة")
-            await self.perform(action)
-
-        self.content.controls.append(self.card(
-            "🌊 Nano Ocean", "رسالة صغيرة قد تبدأ صداقة كبيرة. العبوات ليست محادثات خاصة.",
-            ft.Icons.WAVES,
-            [message, ft.Row([ft.FilledButton("ارمِ عبوة", on_click=throw),
-                             ft.OutlinedButton("التقط عبوة", on_click=pick)])],
-        ))
-        if self.bottle:
-            async def release(_):
-                async def action():
-                    await self.api.rpc("release_bottle", bottle_id=self.bottle["id"])
-                    self.bottle = None
-                    self.notice("أُعيدت العبوة إلى البحر")
-                    self.render()
-                await self.perform(action)
-            self.content.controls.append(self.card(
-                "🍾 رسالة من البحر", self.bottle["body"], ft.Icons.MAIL_OUTLINE,
-                [ft.TextButton("أعد العبوة إلى البحر", on_click=release)],
-            ))
+        self._ocean_card()
         self.content.controls.extend([
             self.card("📍 قريبون منك", "موقع تقريبي واختياري بوقت ظهور محدود — قيد التطوير.", ft.Icons.NEAR_ME),
             self.card("🛂 جواز سفرك",
@@ -468,16 +598,100 @@ class NanoChat:
             self.card("🎙️ مكالمات وغرف", "دمج WebRTC وإشعارات الهاتف ضمن خارطة الطريق.", ft.Icons.CALL_OUTLINED),
         ])
 
+    @staticmethod
+    def _map_land(left, top, width, height, color, angle=0):
+        return ft.Container(
+            width=width, height=height, left=left, top=top, bgcolor=color,
+            border_radius=min(width, height) * 0.45,
+            rotate=ft.Rotate(angle) if angle else None,
+            shadow=ft.BoxShadow(blur_radius=12, color="#44000000"),
+        )
+
+    def _fly_map(self):
+        departure = city_by_name(self.fly_departure)
+        destination = city_by_name(self.fly_destination)
+        start_x, start_y = departure["x"] * MAP_WIDTH, departure["y"] * MAP_HEIGHT
+        end_x, end_y = destination["x"] * MAP_WIDTH, destination["y"] * MAP_HEIGHT
+        controls = [
+            ft.Container(width=MAP_WIDTH, height=MAP_HEIGHT,
+                         gradient=ft.LinearGradient(colors=["#0C4A6E", "#0E7490", "#115E59"])),
+        ]
+        for step in range(1, 4):
+            controls.append(ft.Container(width=MAP_WIDTH, height=1, left=0,
+                                         top=step * MAP_HEIGHT / 4, bgcolor="#22FFFFFF"))
+            controls.append(ft.Container(width=1, height=MAP_HEIGHT, left=step * MAP_WIDTH / 4,
+                                         top=0, bgcolor="#22FFFFFF"))
+        controls.extend([
+            self._map_land(28, 46, 92, 58, "#0F766E", -0.22),
+            self._map_land(62, 112, 48, 76, "#15803D", 0.25),
+            self._map_land(166, 48, 58, 36, "#0D9488", -0.12),
+            self._map_land(172, 92, 66, 78, "#166534", 0.18),
+            self._map_land(232, 42, 106, 68, "#0F766E", -0.18),
+            self._map_land(284, 150, 54, 32, "#15803D", 0.2),
+            self._map_land(316, 176, 26, 18, "#166534", 0.1),
+        ])
+        if departure["name"] != destination["name"]:
+            distance = math.hypot(end_x - start_x, end_y - start_y)
+            mid_x, mid_y = (start_x + end_x) / 2, (start_y + end_y) / 2
+            angle = math.atan2(end_y - start_y, end_x - start_x)
+            controls.append(ft.Container(
+                width=distance, height=2, bgcolor="#67E8F9", opacity=0.9,
+                left=mid_x - distance / 2, top=mid_y - 1, rotate=ft.Rotate(angle),
+            ))
+        for city in FLY_CITIES:
+            is_departure = city["name"] == departure["name"]
+            is_destination = city["name"] == destination["name"]
+            color = "#FDE68A" if is_departure else ("#F472B6" if is_destination else "#E2E8F0")
+            icon = ft.Icons.HOME if is_departure else ft.Icons.LOCATION_ON
+
+            def choose(_, name=city["name"]):
+                if name == self.fly_departure:
+                    return
+                self.fly_destination = name
+                self.store.set_setting("fly_destination", name)
+                self.fly_progress = 0.0
+                self.render()
+
+            controls.append(ft.Container(
+                ft.Icon(icon, size=14, color=color),
+                width=22, height=22, alignment=ft.alignment.center,
+                left=city["x"] * MAP_WIDTH - 11, top=city["y"] * MAP_HEIGHT - 11,
+                tooltip=city["name"], on_click=choose,
+            ))
+        x, y = route_point(departure, destination, self.fly_progress)
+        plane = ft.Container(
+            ft.Icon(ft.Icons.FLIGHT, size=20, color="white"),
+            width=34, height=34, alignment=ft.alignment.center, border_radius=17,
+            gradient=ft.LinearGradient(colors=[theme.PURPLE, theme.BLUE]),
+            shadow=ft.BoxShadow(blur_radius=14, color="#66000000"),
+            left=x * MAP_WIDTH - 17, top=y * MAP_HEIGHT - 17,
+        )
+        self._fly_plane = plane
+        controls.append(plane)
+        return ft.Container(
+            ft.Stack(controls=controls, width=MAP_WIDTH, height=MAP_HEIGHT),
+            border_radius=24, clip_behavior=ft.ClipBehavior.HARD_EDGE,
+            shadow=ft.BoxShadow(blur_radius=18, color="#22000000"),
+            alignment=ft.alignment.center,
+        )
+
     def _fly_card(self):
+        map_control = self._fly_map()
         if not self.api.user_id:
             self.content.controls.append(self.card(
                 "✈️ Nano Fly", "سجّل الدخول للانطلاق في رحلة ثقافية مع شخص من لغة أخرى.",
                 ft.Icons.FLIGHT_TAKEOFF,
+                [map_control, ft.Row([ft.FilledButton("تسجيل الدخول", on_click=self.go_account)],
+                                     alignment=ft.MainAxisAlignment.CENTER)],
             ))
             return
-        language = ft.Dropdown(
-            label="لغة الرحلة", value=self.trip_language if self.trip_language in LANGUAGES else LANGUAGES[0],
-            options=[ft.dropdown.Option(item) for item in LANGUAGES], expand=True,
+        departure = ft.Dropdown(
+            label="موقعك التقريبي", value=self.fly_departure,
+            options=[ft.dropdown.Option(city["name"]) for city in FLY_CITIES], expand=True,
+        )
+        destination = ft.Dropdown(
+            label="وجهة الرحلة", value=self.fly_destination,
+            options=[ft.dropdown.Option(city["name"]) for city in FLY_CITIES], expand=True,
         )
         interest = ft.Dropdown(
             label="الاهتمام (اختياري)", value=self.trip_interest if self.trip_interest in INTERESTS else "",
@@ -486,8 +700,18 @@ class NanoChat:
 
         async def start(_):
             async def action():
-                self.trip_language = language.value or "العربية"
+                self.fly_departure = departure.value or DEFAULT_FLY_CITY
+                self.fly_destination = destination.value or DEFAULT_FLY_DESTINATION
+                if self.fly_departure == self.fly_destination:
+                    raise ValueError("اختر وجهة مختلفة عن موقع الانطلاق")
+                self.store.set_setting("fly_departure", self.fly_departure)
+                self.store.set_setting("fly_destination", self.fly_destination)
+                self.trip_language = city_by_name(self.fly_destination)["language"]
                 self.trip_interest = interest.value or ""
+                self.trip_waiting = False
+                self.fly_progress = 0.0
+                self.render()
+                await self._animate_flight()
                 partners = await self.api.rpc("find_trip", trip_language=self.trip_language,
                                               trip_interest=self.trip_interest)
                 if partners:
@@ -506,16 +730,174 @@ class NanoChat:
                 self.render()
             await self.perform(action)
 
-        controls = [ft.Row([language, interest], spacing=10),
-                    ft.Row([ft.FilledButton("✈️ ابدأ الرحلة", on_click=start),
-                            ft.TextButton("إلغاء الانتظار", on_click=cancel)])]
+        controls = [
+            ft.Row([departure, destination], spacing=10),
+            interest,
+            map_control,
+            ft.Text(f"من {self.fly_departure} إلى {self.fly_destination} • موقعك تقريبي يدوي بدون GPS", size=11),
+            ft.Row([ft.FilledButton("✈️ ابدأ الرحلة", on_click=start),
+                    ft.TextButton("إلغاء الانتظار", on_click=cancel)]),
+        ]
         subtitle = "رحلات ثقافية وتوافق باللغات والاهتمامات — نطابقك مع شخص جاهز الآن."
         if self.trip_waiting:
             subtitle = f"ننتظر رفيق رحلة (لغة: {self.trip_language})..."
         self.content.controls.append(self.card("✈️ Nano Fly", subtitle, ft.Icons.FLIGHT_TAKEOFF, controls))
 
+    async def _animate_flight(self):
+        start = city_by_name(self.fly_departure)
+        end = city_by_name(self.fly_destination)
+        for step in range(1, 25):
+            progress = step / 24
+            self.fly_progress = progress
+            x, y = route_point(start, end, progress)
+            if self._fly_plane is not None:
+                self._fly_plane.left = x * MAP_WIDTH - 17
+                self._fly_plane.top = y * MAP_HEIGHT - 17
+                self.page.update()
+            await asyncio.sleep(0.03)
+
+    def _bottle_marker(self, label, x, y, on_click):
+        return ft.Container(
+            ft.Text("🍾", size=20),
+            width=34, height=34, alignment=ft.alignment.center, border_radius=17,
+            bgcolor="#33FFFFFF", left=x * MAP_WIDTH - 17, top=y * MAP_HEIGHT - 17,
+            tooltip=label, on_click=on_click,
+            shadow=ft.BoxShadow(blur_radius=10, color="#44000000"),
+        )
+
+    def _ocean_sea(self):
+        controls = [
+            ft.Container(width=MAP_WIDTH, height=MAP_HEIGHT,
+                         gradient=ft.LinearGradient(colors=["#082F49", "#0E7490", "#115E59"])),
+            ft.Container(width=54, height=54, left=272, top=18, border_radius=27,
+                         bgcolor="#FDE68A", shadow=ft.BoxShadow(blur_radius=24, color="#66FDE68A")),
+        ]
+        waves = []
+        for index, top in enumerate([118, 148, 174]):
+            wave = ft.Container(
+                height=95, width=MAP_WIDTH + 40, left=-20, top=top,
+                border_radius=ft.border_radius.only(top_left=120, top_right=120),
+                gradient=ft.LinearGradient(
+                    colors=["#0E7490", "#0F766E"] if index % 2 == 0 else ["#155E75", "#0E7490"]
+                ),
+                opacity=0.88,
+                offset=ft.Offset(0, 0.03 if index % 2 == 0 else -0.03),
+                animate_offset=ft.Animation(1400, ft.AnimationCurve.EASE_IN_OUT),
+            )
+            waves.append(wave)
+        self._wave_controls = waves
+        controls.extend(waves)
+        account = self.api.user_id
+        own_bottles = self.store.bottles(account) if account else []
+        for index, bottle in enumerate(own_bottles[:8]):
+            x, y = bottle_position(bottle["id"], index)
+
+            def select(_, item=bottle):
+                self.ocean_selected = item
+                self.render()
+
+            controls.append(self._bottle_marker("عبوتك العائمة", x, y, select))
+        if self.bottle:
+            x, y = bottle_position(str(self.bottle.get("id", "picked")), 99)
+
+            def select_picked(_):
+                self.ocean_selected = self.bottle
+                self.render()
+
+            controls.append(self._bottle_marker("رسالة من البحر", x, y, select_picked))
+        if not own_bottles and not self.bottle:
+            controls.append(ft.Container(
+                ft.Text("ارمِ عبوة وستظهر هنا", color="#E0F2FE", size=12),
+                left=0, top=MAP_HEIGHT - 42, width=MAP_WIDTH, alignment=ft.alignment.center,
+            ))
+        return ft.Container(
+            ft.Stack(controls=controls, width=MAP_WIDTH, height=MAP_HEIGHT),
+            border_radius=24, clip_behavior=ft.ClipBehavior.HARD_EDGE,
+            shadow=ft.BoxShadow(blur_radius=18, color="#22000000"),
+            alignment=ft.alignment.center,
+        )
+
+    def _ocean_card(self):
+        message = ft.TextField(label="رسالة إلى شخص في مكان ما", multiline=True, max_length=1000)
+
+        async def throw(_):
+            async def action():
+                body = (message.value or "").strip()
+                if not body:
+                    raise ValueError("اكتب رسالة قبل رمي العبوة")
+                bottle_id = await self.api.rpc("throw_bottle", message_body=body)
+                account = self.api.user_id
+                if account and bottle_id:
+                    self.store.save_bottle(account, str(bottle_id), body)
+                message.value = ""
+                self.notice("أبحرت عبوتك! تنتهي صلاحيتها خلال 7 أيام")
+                self.render()
+            await self.perform(action)
+
+        async def pick(_):
+            async def action():
+                bottles = await self.api.rpc("pick_bottle")
+                self.bottle = bottles[0] if bottles else None
+                self.ocean_selected = self.bottle
+                self.render()
+                if not bottles:
+                    self.notice("البحر هادئ الآن؛ لا توجد عبوات متاحة")
+            await self.perform(action)
+
+        controls = [
+            self._ocean_sea(),
+            ft.Text("اضغط على أي عبوة عائمة لقراءتها. الموجات تتحرك، والعبوات تخصك أو وصلت إليك.",
+                    size=11),
+            message,
+            ft.Row([ft.FilledButton("ارمِ عبوة", on_click=throw),
+                    ft.OutlinedButton("التقط عبوة", on_click=pick)]),
+        ]
+        if not self.api.user_id:
+            controls.append(ft.TextButton("سجّل الدخول لرمي العبوات والتقاطها", on_click=self.go_account))
+        self.content.controls.append(self.card(
+            "🌊 Nano Ocean", "رسالة صغيرة قد تبدأ صداقة كبيرة. العبوات ليست محادثات خاصة.",
+            ft.Icons.WAVES, controls,
+        ))
+        selected = self.ocean_selected
+        if selected:
+            is_picked = bool(self.bottle and selected.get("id") == self.bottle.get("id"))
+
+            async def release(_):
+                async def action():
+                    await self.api.rpc("release_bottle", bottle_id=self.bottle["id"])
+                    self.bottle = None
+                    self.ocean_selected = None
+                    self.notice("أُعيدت العبوة إلى البحر")
+                    self.render()
+                await self.perform(action)
+
+            def hide(_):
+                self.ocean_selected = None
+                self.render()
+
+            title = "🍾 رسالة من البحر" if is_picked else "🍾 عبوتك العائمة"
+            actions = [ft.TextButton("إخفاء", on_click=hide)]
+            if is_picked:
+                actions.append(ft.TextButton("أعد العبوة إلى البحر", on_click=release))
+            self.content.controls.append(self.card(
+                title, selected["body"], ft.Icons.MAIL_OUTLINE, [ft.Row(actions)],
+            ))
+
+    async def ocean_loop(self):
+        while True:
+            await asyncio.sleep(1.2)
+            if self.onboarding_step is not None or self.tab != 2 or not self._wave_controls:
+                continue
+            self.ocean_phase = 1 - self.ocean_phase
+            for index, control in enumerate(self._wave_controls):
+                direction = 1 if index % 2 == 0 else -1
+                offset = 0.04 * direction * (1 if self.ocean_phase else -1)
+                control.offset = ft.Offset(0, offset)
+            self.page.update()
+
     async def _trip_found(self, partner: dict):
         self.trip_waiting = False
+        self.fly_progress = 1.0
         await self.refresh_data()
         self.peer = {"id": partner["id"], "nano_id": partner["nano_id"], "display_name": partner["display_name"]}
         self.draft = ""
@@ -530,6 +912,241 @@ class NanoChat:
         self.nav.selected_index = 3
         self.render()
 
+    def _set_login_mode(self, mode):
+        self.login_mode = mode
+        self.login_recovery = False
+        self.login_recovery_verified = False
+        self.render()
+
+    def _start_recovery(self, _):
+        self.login_mode = "otp"
+        self.login_recovery = True
+        self.login_recovery_verified = False
+        self.render()
+
+    def _login_view(self):
+        if self.login_recovery:
+            self._recovery_view()
+            return
+        self.content.controls.append(ft.Text(
+            "سجّل الدخول للمتابعة؛ رسائل البريد تستخدم رمز تحقق مؤقتاً.",
+            size=13, text_align=ft.TextAlign.CENTER,
+        ))
+
+        def mode_button(label, mode):
+            button = ft.FilledButton if self.login_mode == mode else ft.OutlinedButton
+            return button(label, on_click=lambda _, value=mode: self._set_login_mode(value))
+
+        self.content.controls.append(ft.Row([
+            mode_button("رمز البريد", "otp"),
+            mode_button("كلمة المرور", "password"),
+        ], alignment=ft.MainAxisAlignment.CENTER, spacing=8))
+        if self.login_mode == "password":
+            self._password_form()
+        else:
+            self._otp_form()
+        self.content.controls.append(ft.Card(ft.Container(ft.Column([
+            ft.Row([
+                ft.OutlinedButton("Google", icon=ft.Icons.PUBLIC, disabled=True),
+                ft.OutlinedButton("Telegram", icon=ft.Icons.TELEGRAM, disabled=True),
+            ], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
+            ft.Text(
+                "Google وTelegram يحتاجان إعداد OAuth ومفاتيح مزود وروابط عودة أصلية؛ "
+                "الزران معطلان حتى تكتمل هذه التهيئة.",
+                size=12, text_align=ft.TextAlign.CENTER,
+            ),
+        ], spacing=8), padding=16, border_radius=20)))
+
+    def _otp_form(self):
+        email = ft.TextField(
+            label="البريد الإلكتروني", keyboard_type=ft.KeyboardType.EMAIL,
+            value=self.login_email,
+        )
+        code = ft.TextField(label="رمز التحقق", keyboard_type=ft.KeyboardType.NUMBER, max_length=10)
+
+        async def send_code(_):
+            async def action():
+                email_value = (email.value or "").strip()
+                if not email_value:
+                    raise ValueError("أدخل بريدك الإلكتروني أولاً")
+                self.login_email = email_value
+                await self.api.send_otp(email_value)
+                self.login_code_sent = True
+                self.render()
+                self.notice("أرسلنا رمز التحقق إلى بريدك. افحص الوارد والرسائل غير المرغوبة.")
+            await self.perform(action)
+
+        async def verify(_):
+            async def action():
+                email_value = (email.value or self.login_email or "").strip()
+                code_value = (code.value or "").strip()
+                if not email_value:
+                    raise ValueError("أدخل بريدك الإلكتروني أولاً")
+                if not code_value:
+                    raise ValueError("أدخل رمز التحقق المرسل إلى بريدك")
+                await self.api.verify_otp(email_value, code_value)
+                self.login_code_sent = False
+                self.login_email = ""
+                await self.refresh_data()
+                self.notice("مرحباً بك في NanoChat")
+            await self.perform(action)
+
+        self.content.controls.extend([
+            email,
+            ft.Row([
+                ft.FilledButton(
+                    "إعادة إرسال الرمز" if self.login_code_sent else "أرسل رمز الدخول",
+                    on_click=send_code,
+                ),
+                ft.TextButton("نسيت كلمة المرور؟", on_click=self._start_recovery),
+            ], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
+            code,
+            ft.FilledTonalButton("تحقق وسجّل الدخول", on_click=verify),
+        ])
+
+    def _password_form(self):
+        email = ft.TextField(
+            label="البريد الإلكتروني", keyboard_type=ft.KeyboardType.EMAIL,
+            value=self.login_email,
+        )
+        password = ft.TextField(
+            label="كلمة المرور", password=True, can_reveal_password=True, max_length=72,
+        )
+
+        async def login(_):
+            async def action():
+                email_value = (email.value or "").strip()
+                password_value = password.value or ""
+                if not email_value or not password_value:
+                    raise ValueError("أدخل البريد وكلمة المرور")
+                await self.api.sign_in_with_password(email_value, password_value)
+                self.login_email = ""
+                self.login_code_sent = False
+                await self.refresh_data()
+                self.notice("مرحباً بك في NanoChat")
+            await self.perform(action)
+
+        async def signup(_):
+            async def action():
+                email_value = (email.value or "").strip()
+                password_value = password.value or ""
+                if not email_value or len(password_value) < 8:
+                    raise ValueError("أدخل بريداً صحيحاً وكلمة مرور من 8 أحرف على الأقل")
+                await self.api.sign_up_password(email_value, password_value)
+                if self.api.user_id:
+                    self.login_email = ""
+                    await self.refresh_data()
+                    self.notice("أُنشئ الحساب وسُجّلت الدخول")
+                else:
+                    self.notice("أرسلنا رسالة تأكيد إلى بريدك؛ أكّد الحساب ثم سجّل الدخول")
+            await self.perform(action)
+
+        self.content.controls.extend([
+            email, password,
+            ft.Row([
+                ft.FilledButton("تسجيل الدخول", on_click=login),
+                ft.OutlinedButton("إنشاء حساب", on_click=signup),
+            ], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
+            ft.TextButton("نسيت كلمة المرور؟", on_click=self._start_recovery),
+        ])
+
+    def _recovery_view(self):
+        self.content.controls.append(ft.Text(
+            "لا تحتاج كلمة مرور للدخول؛ يمكنك دائماً استلام رمز على بريدك. "
+            "أدخل بريدك واستلم الرمز ثم عيّن كلمة مرور جديدة.",
+            size=13, text_align=ft.TextAlign.CENTER,
+        ))
+        cancel_button = ft.TextButton("إلغاء", on_click=self._cancel_recovery)
+        if not self.login_recovery_verified:
+            email = ft.TextField(
+                label="البريد الإلكتروني", keyboard_type=ft.KeyboardType.EMAIL,
+                value=self.login_email,
+            )
+            code = ft.TextField(label="رمز الاستعادة", keyboard_type=ft.KeyboardType.NUMBER, max_length=10)
+
+            async def send_code(_):
+                async def action():
+                    email_value = (email.value or "").strip()
+                    if not email_value:
+                        raise ValueError("أدخل بريدك الإلكتروني أولاً")
+                    self.login_email = email_value
+                    await self.api.send_otp(email_value)
+                    self.login_code_sent = True
+                    self.render()
+                    self.notice("أرسلنا رمز الاستعادة إلى بريدك.")
+                await self.perform(action)
+
+            async def verify(_):
+                async def action():
+                    email_value = (email.value or self.login_email or "").strip()
+                    code_value = (code.value or "").strip()
+                    if not email_value or not code_value:
+                        raise ValueError("أدخل البريد ورمز الاستعادة")
+                    await self.api.verify_otp(email_value, code_value)
+                    self.login_recovery_verified = True
+                    self.login_code_sent = False
+                    self.render()
+                    self.notice("تم التحقق؛ عيّن كلمة مرور جديدة الآن")
+                await self.perform(action)
+
+            self.content.controls.extend([
+                email,
+                ft.FilledButton(
+                    "إعادة إرسال الرمز" if self.login_code_sent else "أرسل رمز الاستعادة",
+                    on_click=send_code,
+                ),
+                code,
+                ft.FilledTonalButton("تحقق", on_click=verify),
+                cancel_button,
+            ])
+            return
+        password = ft.TextField(
+            label="كلمة المرور الجديدة", password=True, can_reveal_password=True, max_length=72,
+        )
+
+        async def save(_):
+            async def action():
+                password_value = password.value or ""
+                if len(password_value) < 8:
+                    raise ValueError("اختر كلمة مرور من 8 أحرف على الأقل")
+                await self.api.update_password(password_value)
+                self.login_recovery = False
+                self.login_recovery_verified = False
+                self.login_email = ""
+                await self.refresh_data()
+                self.notice("تم تعيين كلمة المرور؛ يمكنك الدخول بها لاحقاً")
+            await self.perform(action)
+
+        async def skip(_):
+            async def action():
+                self.login_recovery = False
+                self.login_recovery_verified = False
+                self.login_email = ""
+                if self.api.user_id:
+                    await self.refresh_data()
+                else:
+                    self.render()
+            await self.perform(action)
+
+        self.content.controls.extend([
+            password,
+            ft.Row([
+                ft.FilledButton("حفظ كلمة المرور والمتابعة", on_click=save),
+                ft.TextButton("تخطي الآن", on_click=skip),
+            ], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
+        ])
+
+    async def _cancel_recovery(self, _):
+        async def action():
+            self.login_recovery = False
+            self.login_recovery_verified = False
+            self.login_code_sent = False
+            if self.api.user_id:
+                await self.refresh_data()
+            else:
+                self.render()
+        await self.perform(action)
+
     def account_view(self):
         self.content.controls.append(ft.Image(src="logo.png", width=76, height=76, fit=ft.ImageFit.CONTAIN))
         self.content.controls.append(ft.Text(f"NanoChat {__version__}", size=24, weight=ft.FontWeight.BOLD))
@@ -539,29 +1156,7 @@ class NanoChat:
                 ft.Icons.CLOUD_OUTLINED,
             ))
         if not self.api.user_id:
-            email = ft.TextField(label="البريد الإلكتروني", keyboard_type=ft.KeyboardType.EMAIL)
-            code = ft.TextField(label="رمز التحقق", keyboard_type=ft.KeyboardType.NUMBER, max_length=10)
-
-            async def send_code(_):
-                async def action():
-                    if not (email.value or "").strip():
-                        raise ValueError("أدخل بريدك الإلكتروني أولاً")
-                    await self.api.send_otp(email.value or "")
-                    self.notice("أرسلنا رمز التحقق إلى بريدك. افحص الوارد والرسائل غير المرغوبة.")
-                await self.perform(action)
-
-            async def verify(_):
-                async def action():
-                    await self.api.verify_otp(email.value or "", code.value or "")
-                    await self.refresh_data()
-                    self.notice("مرحباً بك في NanoChat")
-                await self.perform(action)
-
-            self.content.controls.extend([
-                email, ft.FilledButton("أرسل رمز الدخول", on_click=send_code), code,
-                ft.FilledTonalButton("تحقق وسجّل الدخول", on_click=verify),
-                self.card("Google وTelegram", "مخطط لهما بعد إعداد OAuth وروابط العودة الآمنة للهاتف.", ft.Icons.LOGIN),
-            ])
+            self._login_view()
             return
         name = ft.TextField(label="الاسم", value=self.profile.get("display_name", ""), max_length=60)
         username = ft.TextField(label="اسم المستخدم بالإنجليزية", value=self.profile.get("username") or "", max_length=24)
@@ -586,17 +1181,44 @@ class NanoChat:
                     self.passport = {"trips": 0, "partners": 0}
                     self.icebreaker, self.confirm_delete = "", False
                     self.trip_waiting = False
+                    self.ocean_selected = None
+                    self.login_recovery = False
+                    self.login_recovery_verified = False
+                    self.login_code_sent = False
+                    self.login_email = ""
                     self.draft = ""
                     self.render()
+            await self.perform(action)
+
+        password = ft.TextField(
+            label="كلمة مرور جديدة", password=True, can_reveal_password=True, max_length=72,
+        )
+
+        async def save_password(_):
+            async def action():
+                password_value = password.value or ""
+                if len(password_value) < 8:
+                    raise ValueError("اختر كلمة مرور من 8 أحرف على الأقل")
+                await self.api.update_password(password_value)
+                password.value = ""
+                self.notice("تم حفظ كلمة المرور")
+                self.render()
             await self.perform(action)
 
         self.content.controls.extend([
             ft.Text(f"Nano ID: {self.profile.get('nano_id', '…')}", selectable=True),
             name, username, discover, ft.FilledButton("حفظ الملف", on_click=save),
-            ft.Text("الجلسة محفوظة في الذاكرة فقط؛ ستحتاج إلى الدخول بعد إعادة تشغيل التطبيق."),
+            ft.Text("الجلسة محفوظة على هذا الجهاز وتُستعاد تلقائياً عند إعادة تشغيل التطبيق."),
             ft.Text(f"مفتاح التشفير لهذا الجهاز: {self.identity.fingerprint}…"),
-            ft.Text("الرسائل مشفرة أثناء النقل، لكن السجل المحلي غير مشفر بعد."),
-            ft.TextButton("تسجيل الخروج", on_click=logout),
+            ft.Text("الرسائل النصية مشفرة من طرف إلى طرف، لكن السجل المحلي غير مشفر بعد."),
+            self.card(
+                "كلمة المرور", "عيّن كلمة مرور للدخول بها لاحقاً؛ يمكن استعادتها برمز البريد.",
+                ft.Icons.KEY, [password, ft.FilledTonalButton("حفظ كلمة المرور", on_click=save_password)],
+            ),
+            ft.Row([
+                ft.TextButton("تسجيل الخروج", on_click=logout),
+                ft.TextButton("إعادة عرض التعريف", on_click=self.restart_onboarding),
+            ], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
         ])
         if self.blocked:
             self.content.controls.append(ft.Text("المستخدمون المحظورون", size=18, weight=ft.FontWeight.BOLD))
@@ -624,6 +1246,11 @@ class NanoChat:
                 self.passport = {"trips": 0, "partners": 0}
                 self.icebreaker, self.confirm_delete = "", False
                 self.trip_waiting = False
+                self.ocean_selected = None
+                self.login_recovery = False
+                self.login_recovery_verified = False
+                self.login_code_sent = False
+                self.login_email = ""
                 self.draft = ""
                 self.notice("حُذف حسابك وبياناتك نهائياً")
                 self.render()
@@ -667,18 +1294,26 @@ class NanoChat:
             self.busy = False
 
     async def refresh_data(self):
-        await self.api.sync(self.store)
-        profiles = await self.api.rpc("my_profile")
-        self.profile = profiles[0] if profiles else {}
-        if self.profile.get("public_key") != self.identity.public_key:
-            await self.api.rpc("set_public_key", new_key=self.identity.public_key)
-            self.profile["public_key"] = self.identity.public_key
-        self.contacts = await self.api.rpc("contact_list")
-        self.stories = await self.api.rpc("story_feed")
-        self.blocked = await self.api.rpc("blocked_users")
-        passport = await self.api.rpc("trip_passport")
-        self.passport = passport[0] if passport else {"trips": 0, "partners": 0}
-        self.render()
+        sync_error = None
+        try:
+            await self.api.sync(self.store)
+        except CloudError as exc:
+            sync_error = exc
+        try:
+            profiles = await self.api.rpc("my_profile")
+            self.profile = profiles[0] if profiles else {}
+            if self.profile.get("public_key") != self.identity.public_key:
+                await self.api.rpc("set_public_key", new_key=self.identity.public_key)
+                self.profile["public_key"] = self.identity.public_key
+            self.contacts = await self.api.rpc("contact_list")
+            self.stories = await self.api.rpc("story_feed")
+            self.blocked = await self.api.rpc("blocked_users")
+            passport = await self.api.rpc("trip_passport")
+            self.passport = passport[0] if passport else {"trips": 0, "partners": 0}
+        finally:
+            self.render()
+        if sync_error is not None:
+            raise sync_error
 
     async def refresh_click(self, _):
         await self.perform(self.refresh_data)

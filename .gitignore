@@ -20,3 +20,4 @@ node_modules/
 .supabase/
 .coverage
 htmlcov/
+src/nanochat/build_defaults.py

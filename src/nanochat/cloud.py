@@ -5,6 +5,7 @@ import time
 import httpx
 
 from nanochat.config import Settings
+from nanochat.crypto import CryptoError, decrypt_message, encrypt_message, is_encrypted
 
 
 class CloudError(Exception):
@@ -31,6 +32,8 @@ class SupabaseAPI:
         self.session: dict = {}
         self.expires_at = 0.0
         self.on_session_changed = None
+        self.crypto = None
+        self._public_keys: dict[str, str] = {}
         self.http = httpx.AsyncClient(timeout=20, transport=transport)
 
     @property
@@ -104,17 +107,41 @@ class SupabaseAPI:
     async def rpc(self, name: str, **params):
         return await self._request("POST", "/rest/v1/rpc/" + name, json=params)
 
+    async def _peer_key(self, peer_id: str) -> str:
+        key = self._public_keys.get(peer_id)
+        if key:
+            return key
+        key = await self.rpc("get_public_key", peer_id=peer_id)
+        if key:
+            self._public_keys[peer_id] = key
+        return key or ""
+
     async def sync(self, store) -> int:
         account = self.user_id
         if not account:
             return 0
         for message in store.pending(account):
+            body = message["body"]
+            if self.crypto is not None:
+                peer_key = await self._peer_key(message["peer"])
+                if not peer_key:
+                    raise CloudError("الطرف الآخر لم يفعّل التشفير بعد")
+                body = encrypt_message(self.crypto.private_key, peer_key, body)
             await self.rpc("send_message", message_id=message["id"],
-                           peer_id=message["peer"], message_body=message["body"])
+                           peer_id=message["peer"], message_body=body)
             store.mark_sent(account, message["id"])
         messages = await self.rpc("inbox")
         for message in messages:
-            store.receive(account, message)
+            body = message["body"]
+            if self.crypto is not None and is_encrypted(body):
+                try:
+                    peer_key = await self._peer_key(message["sender_id"])
+                    if not peer_key:
+                        raise CryptoError("missing peer key")
+                    body = decrypt_message(self.crypto.private_key, peer_key, body)
+                except CryptoError:
+                    body = "[رسالة مشفرة تعذر فك تشفيرها على هذا الجهاز]"
+            store.receive(account, {**message, "body": body})
             # Never ACK a row that was not durably stored first.
             await self.rpc("ack_message", message_id=message["id"])
         return len(messages)

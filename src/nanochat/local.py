@@ -118,6 +118,10 @@ class LocalStore:
         with self._lock:
             return [dict(r) for r in self.db.execute("SELECT * FROM notes ORDER BY created_at DESC")]
 
+    def forget_account(self, account: str) -> None:
+        with self._lock, self.db:
+            self.db.execute("DELETE FROM messages WHERE account=?", (account,))
+
     def close(self) -> None:
         with self._lock:
             self.db.close()

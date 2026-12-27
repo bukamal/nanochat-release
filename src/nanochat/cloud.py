@@ -30,6 +30,7 @@ class SupabaseAPI:
         self.settings = settings
         self.session: dict = {}
         self.expires_at = 0.0
+        self.on_session_changed = None
         self.http = httpx.AsyncClient(timeout=20, transport=transport)
 
     @property
@@ -61,6 +62,8 @@ class SupabaseAPI:
     def _set_session(self, session: dict) -> None:
         self.session = session
         self.expires_at = time.time() + session.get("expires_in", 3600)
+        if self.on_session_changed:
+            self.on_session_changed(session)
 
     async def send_otp(self, email: str):
         return await self._request(
@@ -81,6 +84,14 @@ class SupabaseAPI:
             json={"refresh_token": self.session["refresh_token"]},
         )
         self._set_session(result)
+
+    async def restore_session(self, refresh_token: str):
+        result = await self._request(
+            "POST", "/auth/v1/token?grant_type=refresh_token", authenticated=False,
+            json={"refresh_token": refresh_token},
+        )
+        self._set_session(result)
+        return result
 
     async def sign_out(self):
         try:

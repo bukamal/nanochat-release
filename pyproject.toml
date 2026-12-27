@@ -38,3 +38,13 @@ build_number = 1
 [tool.flet.app]
 path = "src"
 module = "main"
+
+[tool.flet.splash]
+color = "#F0FDFA"
+dark_color = "#0B1220"
+android = true
+ios = true
+web = true
+
+[tool.flet.android]
+adaptive_icon_background = "#F0FDFA"

@@ -186,3 +186,49 @@ def test_forget_account_clears_messages_only(tmp_path):
     assert len(store.conversation("carol", "bob")) == 1
     assert len(store.notes()) == 1
     store.close()
+
+
+def test_sync_encrypts_outgoing_and_decrypts_incoming(tmp_path):
+    import asyncio
+    import json
+    import time
+
+    from nanochat.crypto import Identity, encrypt_message, is_encrypted
+
+    sender = Identity(tmp_path / "sender.key")
+    receiver = Identity(tmp_path / "receiver.key")
+    store = LocalStore(tmp_path / "local.db")
+    outgoing = store.queue("bob", "alice", "reply")
+    sent_body = {}
+    incoming_cipher = encrypt_message(sender.private_key, receiver.public_key, "from alice")
+
+    def transport(request):
+        name = request.url.path.rsplit("/", 1)[-1]
+        if name == "get_public_key":
+            return httpx.Response(200, json=sender.public_key)
+        if name == "send_message":
+            sent_body["value"] = json.loads(request.content)["message_body"]
+            return httpx.Response(204)
+        if name == "inbox":
+            return httpx.Response(200, json=[{
+                "id": "incoming", "sender_id": "alice", "body": incoming_cipher, "created_at": "2026-12-23",
+            }])
+        if name == "ack_message":
+            return httpx.Response(204)
+        raise AssertionError(name)
+
+    async def scenario():
+        api = SupabaseAPI(Settings("https://example.supabase.co", "public"), httpx.MockTransport(transport))
+        api.session = {"user": {"id": "bob"}, "access_token": "test"}
+        api.expires_at = time.time() + 3600
+        api.crypto = receiver
+        await api.sync(store)
+        await api.close()
+
+    asyncio.run(scenario())
+    assert is_encrypted(sent_body["value"])
+    assert "reply" not in sent_body["value"]
+    messages = {m["id"]: m["body"] for m in store.conversation("bob", "alice")}
+    assert messages["incoming"] == "from alice"
+    assert messages[outgoing] == "reply"
+    store.close()

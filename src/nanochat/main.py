@@ -10,6 +10,7 @@ import flet as ft
 from nanochat import __version__, theme
 from nanochat.cloud import CloudError, SupabaseAPI
 from nanochat.config import Settings, data_directory
+from nanochat.crypto import Identity
 from nanochat.local import LocalStore
 
 INTERESTS = ["", "سفر", "تقنية", "رياضة", "موسيقى", "قراءة", "ألعاب", "لغات", "فن", "طبخ"]
@@ -31,6 +32,8 @@ class NanoChat:
         self.settings = Settings.from_env()
         self.api = SupabaseAPI(self.settings)
         self.store = LocalStore(data_directory() / "nanochat.db")
+        self.identity = Identity(data_directory() / "identity.key")
+        self.api.crypto = self.identity
         self.tab = 0
         self.peer: dict | None = None
         self.contacts: list[dict] = []
@@ -291,7 +294,8 @@ class NanoChat:
             ft.TextButton("العودة إلى المحادثات", on_click=self.back_chats),
             ft.Row([self._avatar(peer["display_name"]),
                     ft.Text(peer["display_name"], size=24, weight=ft.FontWeight.BOLD, expand=True)]),
-            ft.Text("نسخة تطوير: الرسائل ليست مشفرة بين الطرفين بعد.", color=ft.Colors.AMBER),
+            ft.Row([ft.Icon(ft.Icons.LOCK, size=14, color=ft.Colors.GREEN),
+                    ft.Text("الرسائل مشفرة من طرف إلى طرف — الخادم لا يقرأ محتواها", size=11)]),
         ])
         if self.icebreaker:
             self.content.controls.append(self.card("❄️ كسر الجليد", self.icebreaker, ft.Icons.LIGHTBULB_OUTLINE))
@@ -576,7 +580,8 @@ class NanoChat:
             ft.Text(f"Nano ID: {self.profile.get('nano_id', '…')}", selectable=True),
             name, username, discover, ft.FilledButton("حفظ الملف", on_click=save),
             ft.Text("الجلسة محفوظة في الذاكرة فقط؛ ستحتاج إلى الدخول بعد إعادة تشغيل التطبيق."),
-            ft.Text("السجل المحلي غير مشفر في هذا الإصدار. لا تستخدم النسخة الحالية للمعلومات الحساسة."),
+            ft.Text(f"مفتاح التشفير لهذا الجهاز: {self.identity.fingerprint}…"),
+            ft.Text("الرسائل مشفرة أثناء النقل، لكن السجل المحلي غير مشفر بعد."),
             ft.TextButton("تسجيل الخروج", on_click=logout),
         ])
         if self.blocked:
@@ -651,6 +656,9 @@ class NanoChat:
         await self.api.sync(self.store)
         profiles = await self.api.rpc("my_profile")
         self.profile = profiles[0] if profiles else {}
+        if self.profile.get("public_key") != self.identity.public_key:
+            await self.api.rpc("set_public_key", new_key=self.identity.public_key)
+            self.profile["public_key"] = self.identity.public_key
         self.contacts = await self.api.rpc("contact_list")
         self.stories = await self.api.rpc("story_feed")
         self.blocked = await self.api.rpc("blocked_users")

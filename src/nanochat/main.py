@@ -14,6 +14,7 @@ from nanochat.cloud import CloudError, SupabaseAPI
 from nanochat.config import Settings, data_directory
 from nanochat.crypto import Identity
 from nanochat.local import LocalStore
+from nanochat.realtime import RealtimeClient
 
 INTERESTS = ["", "سفر", "تقنية", "رياضة", "موسيقى", "قراءة", "ألعاب", "لغات", "فن", "طبخ"]
 LANGUAGES = ["العربية", "الإنجليزية", "الفرنسية", "التركية", "الإسبانية", "الألمانية"]
@@ -134,6 +135,7 @@ class NanoChat:
         self._fly_plane: ft.Control | None = None
         self._wave_controls: list[ft.Control] = []
         self._sync_wakeup = asyncio.Event()
+        self.realtime = RealtimeClient(self.settings, self.api, self._on_realtime_event)
         self.api.on_session_changed = self._save_session
         self.draft = ""
         self.busy = False
@@ -192,6 +194,7 @@ class NanoChat:
         p.run_task(self.restore_session())
         p.run_task(self.sync_loop)
         p.run_task(self.ocean_loop)
+        p.run_task(self.realtime.run())
 
     def disconnected(self, _):
         self.connected = False
@@ -211,6 +214,9 @@ class NanoChat:
         count = self.store.total_unread(account) if account else 0
         self.unread_badge.visible = count > 0
         self.unread_badge.content.value = "99+" if count > 99 else str(count)
+
+    def _on_realtime_event(self, payload: dict):
+        self._sync_wakeup.set()
 
     def _notify_new_messages(self, count: int):
         text = f"📩 وصلت {count} رسالة جديدة"

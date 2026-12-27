@@ -74,6 +74,12 @@ def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):
     app.tab = 0
     app.store.queue("alice", "bob", "مرحباً")
     app.render()
+    app.store.receive("alice", {"id": "incoming-1", "sender_id": "bob", "body": "رد",
+                                "created_at": "2026-12-27T10:00:00+00:00"})
+    app.peer = None
+    app.render()
+    assert app.unread_badge.visible is True
+    assert app.unread_badge.content.value == "1"
     app.store.close()
 
 

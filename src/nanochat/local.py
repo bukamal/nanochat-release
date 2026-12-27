@@ -174,6 +174,14 @@ class LocalStore:
             ).fetchone()
             return int(row["n"])
 
+    def total_unread(self, account: str) -> int:
+        with self._lock:
+            row = self.db.execute(
+                "SELECT COUNT(*) AS n FROM messages WHERE account=? AND outgoing=0 AND seen=0",
+                (account,),
+            ).fetchone()
+            return int(row["n"])
+
     def last_message(self, account: str, peer: str) -> dict | None:
         with self._lock:
             row = self.db.execute(

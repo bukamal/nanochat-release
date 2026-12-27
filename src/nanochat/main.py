@@ -133,6 +133,7 @@ class NanoChat:
         self.admin_usage: dict = {}
         self._fly_plane: ft.Control | None = None
         self._wave_controls: list[ft.Control] = []
+        self._sync_wakeup = asyncio.Event()
         self.api.on_session_changed = self._save_session
         self.draft = ""
         self.busy = False
@@ -160,12 +161,19 @@ class NanoChat:
                 ft.NavigationBarDestination(icon=ft.Icons.PERSON_OUTLINE, label="حسابي"),
             ],
         )
+        self.unread_badge = ft.Container(
+            ft.Text("", color="white", size=12, weight=ft.FontWeight.BOLD),
+            bgcolor="#DC2626", border_radius=14,
+            padding=ft.padding.symmetric(horizontal=9, vertical=4),
+            visible=False,
+        )
         header = ft.Container(
             content=ft.Column([
                 ft.Row([
                     ft.Image(src="logo.png", width=44, height=44, fit=ft.ImageFit.CONTAIN),
                     ft.Column([ft.Text("NanoChat", size=26, weight=ft.FontWeight.BOLD, color="white"),
                                ft.Text("العالم أقرب مما تتخيل", color="white", size=12)], expand=True),
+                    self.unread_badge,
                     ft.IconButton(ft.Icons.DARK_MODE_OUTLINED, icon_color="white", on_click=self.toggle_theme),
                 ]),
                 ft.Text("محادثات محلية • صداقات عالمية • رسائل من البحر", color="white", size=12),
@@ -190,10 +198,25 @@ class NanoChat:
 
     def reconnected(self, _):
         self.connected = True
+        self._sync_wakeup.set()
 
     def notice(self, text: str):
         self.status.value = text
         self.page.update()
+
+    def _refresh_unread_badge(self):
+        if not hasattr(self, "unread_badge"):
+            return
+        account = self.api.user_id
+        count = self.store.total_unread(account) if account else 0
+        self.unread_badge.visible = count > 0
+        self.unread_badge.content.value = "99+" if count > 99 else str(count)
+
+    def _notify_new_messages(self, count: int):
+        text = f"📩 وصلت {count} رسالة جديدة"
+        if hasattr(self.page, "open"):
+            self.page.open(ft.SnackBar(ft.Text(text), duration=3500))
+        self.notice(text)
 
     def _session_path(self):
         return data_directory() / SESSION_FILE
@@ -301,6 +324,7 @@ class NanoChat:
             self.nav.visible = self.onboarding_step is None
         if hasattr(self, "header"):
             self.header.visible = self.onboarding_step is None
+        self._refresh_unread_badge()
         self.page.update()
 
     def _onboarding_view(self):
@@ -1418,9 +1442,13 @@ class NanoChat:
         await self.perform(self.refresh_data)
 
     async def sync_loop(self):
-        delay = 15
+        delay = 8
         while True:
-            await asyncio.sleep(4 if self.peer else delay)
+            try:
+                await asyncio.wait_for(self._sync_wakeup.wait(), timeout=delay)
+                self._sync_wakeup.clear()
+            except asyncio.TimeoutError:
+                pass
             if not self.connected or not self.api.user_id or self.busy:
                 continue
             self.busy = True
@@ -1432,10 +1460,12 @@ class NanoChat:
                     if partners:
                         await self._trip_found(partners[0])
                 if received:
-                    if self.peer:
+                    if self.tab == 0 or self.peer:
                         self.render()
-                    self.notice(f"وصلت {received} رسالة وحُفظت محلياً")
-                delay = 15
+                    else:
+                        self._refresh_unread_badge()
+                    self._notify_new_messages(received)
+                delay = 3 if self.peer or self.tab in (0, 1) else 8
             except CloudError:
                 delay = min(delay * 2, 120)
             finally:

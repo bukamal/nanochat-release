@@ -116,9 +116,12 @@ def test_unread_and_last_message(tmp_path):
     store.receive("bob", incoming)
     store.receive("bob", {**incoming, "id": "m2", "body": "second"})
     assert store.unread_count("bob", "alice") == 2
+    assert store.total_unread("bob") == 2
+    assert store.total_unread("other") == 0
     assert store.last_message("bob", "alice")["body"] == "second"
     store.mark_seen("bob", "alice")
     assert store.unread_count("bob", "alice") == 0
+    assert store.total_unread("bob") == 0
     store.queue("bob", "alice", "reply")
     assert store.unread_count("bob", "alice") == 0
     assert store.conversation("bob", "alice")[-1]["outgoing"] == 1

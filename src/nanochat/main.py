@@ -1,6 +1,7 @@
 """Arabic-first responsive Flet client. No simulated users or fake delivery."""
 
 import asyncio
+import random
 from datetime import datetime
 
 import flet as ft
@@ -12,6 +13,15 @@ from nanochat.local import LocalStore
 
 INTERESTS = ["", "سفر", "تقنية", "رياضة", "موسيقى", "قراءة", "ألعاب", "لغات", "فن", "طبخ"]
 LANGUAGES = ["العربية", "الإنجليزية", "الفرنسية", "التركية", "الإسبانية", "الألمانية"]
+ICEBREAKERS = [
+    "لو استطعت السفر الآن، إلى أي بلد ستذهب؟",
+    "ما الشيء الذي تتمنى أن يعرفه العالم عن بلدك؟",
+    "ما آخر شيء جعلك تضحك؟",
+    "ما الوجبة التي تنصحني بتجربتها؟",
+    "ما أفضل مكان زرته في حياتك؟",
+    "ما الكتاب أو الفيلم الذي غيّر نظرتك للحياة؟",
+]
+REFRESH_KEY = "nanochat_refresh_token"
 
 
 class NanoChat:
@@ -31,6 +41,11 @@ class NanoChat:
         self.trip_waiting = False
         self.trip_language = "العربية"
         self.trip_interest = ""
+        self.passport = {"trips": 0, "partners": 0}
+        self.icebreaker = ""
+        self.confirm_delete = False
+        self.storage = getattr(page, "client_storage", None)
+        self.api.on_session_changed = self._save_session
         self.draft = ""
         self.busy = False
         self.connected = True
@@ -77,6 +92,7 @@ class NanoChat:
             ft.Container(self.content, padding=16, expand=True), self.nav,
         ], spacing=0, expand=True), expand=True))
         self.render()
+        p.run_task(self.restore_session())
         p.run_task(self.sync_loop)
 
     def disconnected(self, _):
@@ -88,6 +104,37 @@ class NanoChat:
     def notice(self, text: str):
         self.status.value = text
         self.page.update()
+
+    def _save_session(self, session: dict):
+        token = session.get("refresh_token")
+        if token and self.storage is not None:
+            try:
+                self.storage.set(REFRESH_KEY, token)
+            except Exception:
+                pass
+
+    def _forget_session(self):
+        if self.storage is not None:
+            try:
+                self.storage.remove(REFRESH_KEY)
+            except Exception:
+                pass
+
+    async def restore_session(self):
+        if not self.settings.configured or self.storage is None:
+            return
+        try:
+            token = self.storage.get(REFRESH_KEY)
+        except Exception:
+            token = None
+        if not token:
+            return
+        try:
+            await self.api.restore_session(token)
+            await self.refresh_data()
+            self.notice("مرحباً بعودتك إلى NanoChat")
+        except CloudError:
+            self._forget_session()
 
     def toggle_theme(self, _):
         self.page.theme_mode = (
@@ -211,6 +258,7 @@ class NanoChat:
         def open_chat(_, person=contact):
             self.peer = person
             self.draft = ""
+            self.icebreaker = ""
             self.render()
 
         badge = ft.Container(
@@ -244,6 +292,8 @@ class NanoChat:
                     ft.Text(peer["display_name"], size=24, weight=ft.FontWeight.BOLD, expand=True)]),
             ft.Text("نسخة تطوير: الرسائل ليست مشفرة بين الطرفين بعد.", color=ft.Colors.AMBER),
         ])
+        if self.icebreaker:
+            self.content.controls.append(self.card("❄️ كسر الجليد", self.icebreaker, ft.Icons.LIGHTBULB_OUTLINE))
         for message in self.store.conversation(account, peer["id"]):
             label = {"pending": "بانتظار الإرسال", "sent": "وصلت إلى خادم التسليم", "received": "محفوظة محلياً"}
             self.content.controls.append(ft.Container(
@@ -380,10 +430,22 @@ class NanoChat:
                              ft.OutlinedButton("التقط عبوة", on_click=pick)])],
         ))
         if self.bottle:
-            self.content.controls.append(self.card("🍾 رسالة من البحر", self.bottle["body"], ft.Icons.MAIL_OUTLINE))
+            async def release(_):
+                async def action():
+                    await self.api.rpc("release_bottle", bottle_id=self.bottle["id"])
+                    self.bottle = None
+                    self.notice("أُعيدت العبوة إلى البحر")
+                    self.render()
+                await self.perform(action)
+            self.content.controls.append(self.card(
+                "🍾 رسالة من البحر", self.bottle["body"], ft.Icons.MAIL_OUTLINE,
+                [ft.TextButton("أعد العبوة إلى البحر", on_click=release)],
+            ))
         self.content.controls.extend([
             self.card("📍 قريبون منك", "موقع تقريبي واختياري بوقت ظهور محدود — قيد التطوير.", ft.Icons.NEAR_ME),
-            self.card("🛂 جواز سفرك", "أختام دول وذكريات رحلات حقيقية — قيد التطوير.", ft.Icons.PUBLIC),
+            self.card("🛂 جواز سفرك",
+                      f"رحلاتك: {self.passport.get('trips', 0)} • أشخاص جدد: {self.passport.get('partners', 0)}",
+                      ft.Icons.PUBLIC),
             self.card("🎙️ مكالمات وغرف", "دمج WebRTC وإشعارات الهاتف ضمن خارطة الطريق.", ft.Icons.CALL_OUTLINED),
         ])
 
@@ -438,6 +500,7 @@ class NanoChat:
         await self.refresh_data()
         self.peer = {"id": partner["id"], "nano_id": partner["nano_id"], "display_name": partner["display_name"]}
         self.draft = ""
+        self.icebreaker = random.choice(ICEBREAKERS)
         self.tab = 0
         self.nav.selected_index = 0
         self.notice("وجدنا لك رفيق رحلة! ابدأ الحديث")
@@ -497,8 +560,11 @@ class NanoChat:
                 try:
                     await self.api.sign_out()
                 finally:
+                    self._forget_session()
                     self.profile, self.contacts, self.stories, self.search_results = {}, [], [], []
                     self.blocked, self.bottle, self.peer = [], None, None
+                    self.passport = {"trips": 0, "partners": 0}
+                    self.icebreaker, self.confirm_delete = "", False
                     self.trip_waiting = False
                     self.draft = ""
                     self.render()
@@ -525,6 +591,47 @@ class NanoChat:
                     [ft.TextButton("إلغاء الحظر", on_click=unblock)],
                 ))
 
+        async def delete_account(_):
+            async def action():
+                await self.api.rpc("delete_my_account")
+                account = self.api.user_id
+                self.store.forget_account(account)
+                self.api.session, self.api.expires_at = {}, 0
+                self._forget_session()
+                self.profile, self.contacts, self.stories, self.search_results = {}, [], [], []
+                self.blocked, self.bottle, self.peer = [], None, None
+                self.passport = {"trips": 0, "partners": 0}
+                self.icebreaker, self.confirm_delete = "", False
+                self.trip_waiting = False
+                self.draft = ""
+                self.notice("حُذف حسابك وبياناتك نهائياً")
+                self.render()
+            await self.perform(action)
+
+        if self.confirm_delete:
+            self.content.controls.append(self.card(
+                "تأكيد حذف الحساب", "سيُحذف حسابك وملفك وجهات اتصالك ورسائلك المؤقتة وحالاتك وعبواتك نهائياً.",
+                ft.Icons.WARNING_AMBER, [
+                    ft.Row([
+                        ft.FilledButton("تأكيد الحذف النهائي", on_click=delete_account),
+                        ft.TextButton("إلغاء", on_click=self._cancel_delete),
+                    ]),
+                ],
+            ))
+        else:
+            self.content.controls.append(self.card(
+                "حذف الحساب", "حذف نهائي لحسابك وبياناتك من الخدمة.", ft.Icons.DELETE_OUTLINE,
+                [ft.TextButton("حذف حسابي", on_click=self._ask_delete)],
+            ))
+
+    def _ask_delete(self, _):
+        self.confirm_delete = True
+        self.render()
+
+    def _cancel_delete(self, _):
+        self.confirm_delete = False
+        self.render()
+
     async def perform(self, action):
         if self.busy:
             return
@@ -545,6 +652,8 @@ class NanoChat:
         self.contacts = await self.api.rpc("contact_list")
         self.stories = await self.api.rpc("story_feed")
         self.blocked = await self.api.rpc("blocked_users")
+        passport = await self.api.rpc("trip_passport")
+        self.passport = passport[0] if passport else {"trips": 0, "partners": 0}
         self.render()
 
     async def refresh_click(self, _):

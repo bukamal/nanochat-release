@@ -9,7 +9,13 @@ from nanochat.crypto import CryptoError, decrypt_message, encrypt_message, is_en
 
 
 class CloudError(Exception):
-    pass
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = status
+
+    @property
+    def auth_invalid(self) -> bool:
+        return self.status in (400, 401, 403, 422)
 
 
 def friendly_error(status: int) -> str:
@@ -56,10 +62,10 @@ class SupabaseAPI:
                 method, self.settings.supabase_url + path, headers=headers, **kwargs
             )
         except httpx.RequestError as exc:
-            raise CloudError("تعذّر الاتصال؛ الرسائل المعلقة محفوظة محلياً") from exc
+            raise CloudError("تعذّر الاتصال؛ الرسائل المعلقة محفوظة محلياً", 0) from exc
         if response.is_error:
             # Do not expose server response bodies (tokens/internal details) in UI/logs.
-            raise CloudError(friendly_error(response.status_code))
+            raise CloudError(friendly_error(response.status_code), response.status_code)
         return response.json() if response.content else None
 
     def _set_session(self, session: dict) -> None:

@@ -80,6 +80,11 @@ def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):
     app.render()
     assert app.unread_badge.visible is True
     assert app.unread_badge.content.value == "1"
+    app.peer = {"id": "bob", "nano_id": 10000001, "display_name": "Bob"}
+    app._on_typing_event({"from": "bob"})
+    app.render()
+    assert app.typing_peer_id == "bob"
+    assert app.content.controls
     app.store.close()
 
 

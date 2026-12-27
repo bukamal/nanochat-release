@@ -36,20 +36,29 @@ def join_message(user_id: str, access_token: str) -> dict:
     }
 
 
-def is_new_message_event(message: dict) -> bool:
+def is_broadcast_event(message: dict, event_name: str) -> bool:
     payload = message.get("payload")
     return (
         message.get("event") == "broadcast"
         and isinstance(payload, dict)
-        and payload.get("event") == "new_message"
+        and payload.get("event") == event_name
     )
 
 
+def is_new_message_event(message: dict) -> bool:
+    return is_broadcast_event(message, "new_message")
+
+
+def is_typing_event(message: dict) -> bool:
+    return is_broadcast_event(message, "typing")
+
+
 class RealtimeClient:
-    def __init__(self, settings, api, on_message):
+    def __init__(self, settings, api, on_message, on_typing=None):
         self.settings = settings
         self.api = api
         self.on_message = on_message
+        self.on_typing = on_typing
         self.connected = False
         self._ref = 1
         self._stop = False
@@ -126,5 +135,8 @@ class RealtimeClient:
                 elif is_new_message_event(message):
                     payload = message.get("payload") or {}
                     self.on_message(payload.get("payload") or {})
+                elif is_typing_event(message) and self.on_typing is not None:
+                    payload = message.get("payload") or {}
+                    self.on_typing(payload.get("payload") or {})
         finally:
             self.connected = False

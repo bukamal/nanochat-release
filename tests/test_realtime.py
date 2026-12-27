@@ -3,7 +3,7 @@ import json
 
 from nanochat.config import Settings
 from nanochat.realtime import (
-    RealtimeClient, is_new_message_event, join_message, realtime_url,
+    RealtimeClient, is_new_message_event, is_typing_event, join_message, realtime_url,
 )
 
 
@@ -48,6 +48,14 @@ def test_broadcast_event_matching():
         "payload": {"event": "other", "payload": {}},
     })
     assert not is_new_message_event({"event": "phx_reply", "payload": {}})
+    assert is_typing_event({
+        "event": "broadcast",
+        "payload": {"event": "typing", "payload": {"from": "alice"}},
+    })
+    assert not is_typing_event({
+        "event": "broadcast",
+        "payload": {"event": "new_message", "payload": {}},
+    })
 
 
 def test_realtime_session_joins_and_calls_callback():

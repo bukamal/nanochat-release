@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import random
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -135,7 +136,12 @@ class NanoChat:
         self._fly_plane: ft.Control | None = None
         self._wave_controls: list[ft.Control] = []
         self._sync_wakeup = asyncio.Event()
-        self.realtime = RealtimeClient(self.settings, self.api, self._on_realtime_event)
+        self.realtime = RealtimeClient(
+            self.settings, self.api, self._on_realtime_event, self._on_typing_event
+        )
+        self.typing_peer_id = ""
+        self._typing_token = 0
+        self._last_typing_sent = 0.0
         self.api.on_session_changed = self._save_session
         self.draft = ""
         self.busy = False
@@ -217,6 +223,33 @@ class NanoChat:
 
     def _on_realtime_event(self, payload: dict):
         self._sync_wakeup.set()
+
+    def _on_typing_event(self, payload: dict):
+        peer_id = str(payload.get("from") or "")
+        if not peer_id:
+            return
+        self.typing_peer_id = peer_id
+        self._typing_token += 1
+        token = self._typing_token
+        if self.peer and self.peer.get("id") == peer_id:
+            self.render()
+        if hasattr(self.page, "run_task"):
+            self.page.run_task(self._expire_typing(peer_id, token))
+
+    async def _expire_typing(self, peer_id: str, token: int):
+        await asyncio.sleep(4)
+        if token == self._typing_token and self.typing_peer_id == peer_id:
+            self.typing_peer_id = ""
+            if self.peer and self.peer.get("id") == peer_id:
+                self.render()
+
+    async def _send_typing(self, peer_id: str):
+        if not self.api.user_id:
+            return
+        try:
+            await self.api.rpc("send_typing", peer_id=peer_id)
+        except CloudError:
+            pass
 
     def _notify_new_messages(self, count: int):
         text = f"📩 وصلت {count} رسالة جديدة"
@@ -534,6 +567,8 @@ class NanoChat:
         ])
         if self.icebreaker:
             self.content.controls.append(self.card("❄️ كسر الجليد", self.icebreaker, ft.Icons.LIGHTBULB_OUTLINE))
+        if self.typing_peer_id == peer["id"]:
+            self.content.controls.append(ft.Text("يكتب الآن…", size=12, italic=True, color=ft.Colors.GREEN))
         for message in self.store.conversation(account, peer["id"]):
             self.content.controls.append(ft.Container(
                 ft.Column([
@@ -553,6 +588,11 @@ class NanoChat:
 
         def keep_draft(_):
             self.draft = composer.value or ""
+            now = time.time()
+            if self.draft and now - self._last_typing_sent >= 3:
+                self._last_typing_sent = now
+                if hasattr(self.page, "run_task"):
+                    self.page.run_task(self._send_typing(peer["id"]))
 
         composer.on_change = keep_draft
 
@@ -602,6 +642,7 @@ class NanoChat:
     def back_chats(self, _):
         self.peer = None
         self.draft = ""
+        self.typing_peer_id = ""
         self.render()
 
     def show_notes(self, _):

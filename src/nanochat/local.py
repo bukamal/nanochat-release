@@ -58,6 +58,10 @@ class LocalStore:
                 archived INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
                 PRIMARY KEY(account,peer)
             );
+            CREATE TABLE IF NOT EXISTS story_views (
+                account TEXT NOT NULL, story_id TEXT NOT NULL, viewed_at TEXT NOT NULL,
+                PRIMARY KEY(account,story_id)
+            );
         """)
         # Upgrade databases created before the seen flag existed.
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(messages)")}
@@ -68,7 +72,7 @@ class LocalStore:
         if "read_at" not in columns:
             self.db.execute("ALTER TABLE messages ADD COLUMN read_at TEXT")
         self._encrypt_legacy_rows()
-        self.db.execute("PRAGMA user_version=7")
+        self.db.execute("PRAGMA user_version=8")
 
     @staticmethod
     def _load_key(path: Path, key_path: Path | None) -> bytes:
@@ -253,6 +257,21 @@ class LocalStore:
             rows = self.db.execute("SELECT * FROM notes ORDER BY created_at DESC")
             return [self._decrypt_row(row) for row in rows]
 
+    def mark_story_viewed(self, account: str, story_id: str) -> None:
+        with self._lock, self.db:
+            self.db.execute(
+                "INSERT INTO story_views(account,story_id,viewed_at) VALUES (?,?,?) "
+                "ON CONFLICT(account,story_id) DO UPDATE SET viewed_at=excluded.viewed_at",
+                (account, str(story_id), self.timestamp()),
+            )
+
+    def viewed_story_ids(self, account: str) -> set[str]:
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT story_id FROM story_views WHERE account=?", (account,)
+            )
+            return {str(row["story_id"]) for row in rows}
+
     def set_conversation_flag(self, account: str, peer: str, flag: str, value: bool) -> None:
         if flag not in ("pinned", "muted", "archived"):
             raise ValueError("إعداد محادثة غير صالح")
@@ -377,6 +396,7 @@ class LocalStore:
             self.db.execute("DELETE FROM bottles WHERE account=?", (account,))
             self.db.execute("DELETE FROM drafts WHERE account=?", (account,))
             self.db.execute("DELETE FROM conversation_settings WHERE account=?", (account,))
+            self.db.execute("DELETE FROM story_views WHERE account=?", (account,))
 
     def close(self) -> None:
         with self._lock:

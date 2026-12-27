@@ -6,7 +6,7 @@ import math
 import mimetypes
 import random
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,6 +21,13 @@ from nanochat.media import MAX_MEDIA_BYTES, decrypt_media, encrypt_media
 from nanochat.realtime import RealtimeClient
 
 INTERESTS = ["", "سفر", "تقنية", "رياضة", "موسيقى", "قراءة", "ألعاب", "لغات", "فن", "طبخ"]
+STORY_BACKGROUNDS = [
+    ["#0F766E", "#2563EB"],
+    ["#7C3AED", "#DB2777"],
+    ["#F59E0B", "#DC2626"],
+    ["#0F172A", "#334155"],
+    ["#0EA5E9", "#14B8A6"],
+]
 LANGUAGES = ["العربية", "الإنجليزية", "الفرنسية", "التركية", "الإسبانية", "الألمانية"]
 ICEBREAKERS = [
     "لو استطعت السفر الآن، إلى أي بلد ستذهب؟",
@@ -155,6 +162,11 @@ class NanoChat:
         self._recording_token = 0
         self.chat_filter = "all"
         self.chat_search = ""
+        self.story_composer_open = False
+        self.story_bg = 0
+        self.story_draft = ""
+        self.story_author_id = ""
+        self.story_index = 0
         self.wide = (getattr(self.page, "width", 0) or 0) >= 900
         self._fly_plane: ft.Control | None = None
         self._wave_controls: list[ft.Control] = []
@@ -1628,23 +1640,339 @@ class NanoChat:
             self.content.controls.append(self.card(note["body"], note["created_at"][:16], ft.Icons.BOOKMARK))
         self.page.update()
 
-    def story_view(self):
-        field = ft.TextField(label="شارك لحظة نصية", multiline=True, max_length=700)
+    @staticmethod
+    def _story_parsed(story: dict) -> tuple[str, int]:
+        body = str(story.get("body") or "")
+        try:
+            data = json.loads(body)
+            if isinstance(data, dict) and data.get("kind") == "story" and isinstance(data.get("text"), str):
+                return data["text"], int(data.get("bg", 0)) % len(STORY_BACKGROUNDS)
+        except (TypeError, ValueError):
+            pass
+        index = sum(ord(char) for char in str(story.get("id", ""))) % len(STORY_BACKGROUNDS)
+        return body, index
 
-        async def publish(_):
-            async def action():
-                await self.api.rpc("publish_story", message_body=field.value or "")
-                await self.refresh_data()
-                self.notice("نُشرت حالتك لمدة 24 ساعة")
-            await self.perform(action)
+    @staticmethod
+    def _story_remaining(value: str) -> str:
+        try:
+            expires = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return ""
+        seconds = (expires - datetime.now(timezone.utc)).total_seconds()
+        if seconds <= 0:
+            return "انتهت"
+        if seconds >= 3600:
+            return f"تنتهي بعد {int(seconds // 3600)} س"
+        return f"تنتهي بعد {max(1, int(seconds // 60))} د"
 
-        self.content.controls.append(self.card(
-            "لحظات تدوم يوماً", "تظهر الحالة للأصدقاء المقبولين فقط، وتنتهي بعد 24 ساعة.",
-            ft.Icons.AUTO_AWESOME, [field, ft.FilledButton("نشر الحالة", on_click=publish),
-                                    ft.TextButton("تحديث الحالات", on_click=self.refresh_click)],
-        ))
+    def _story_groups(self) -> list[dict]:
+        groups: dict[str, dict] = {}
         for story in self.stories:
-            self.content.controls.append(self.card(story["display_name"], story["body"], ft.Icons.CIRCLE_OUTLINED))
+            author_id = str(story["author_id"])
+            group = groups.setdefault(author_id, {
+                "author_id": author_id,
+                "display_name": story["display_name"],
+                "stories": [],
+            })
+            group["stories"].append(story)
+        return list(groups.values())
+
+    def _story_mark_viewed(self, story: dict):
+        account = self.api.user_id
+        if account:
+            self.store.mark_story_viewed(account, str(story["id"]))
+
+    def _open_story_viewer(self, author_id: str):
+        group = next((g for g in self._story_groups() if g["author_id"] == author_id), None)
+        if not group:
+            return
+        self.story_composer_open = False
+        self.story_author_id = author_id
+        self.story_index = 0
+        self._story_mark_viewed(group["stories"][0])
+        self.render()
+
+    def _story_prev(self, _):
+        group = next((g for g in self._story_groups() if g["author_id"] == self.story_author_id), None)
+        if not group:
+            self.story_author_id = ""
+            self.render()
+            return
+        if self.story_index > 0:
+            self.story_index -= 1
+        self._story_mark_viewed(group["stories"][self.story_index])
+        self.render()
+
+    def _story_next(self, _):
+        group = next((g for g in self._story_groups() if g["author_id"] == self.story_author_id), None)
+        if not group:
+            self.story_author_id = ""
+            self.render()
+            return
+        if self.story_index + 1 < len(group["stories"]):
+            self.story_index += 1
+            self._story_mark_viewed(group["stories"][self.story_index])
+        else:
+            self.story_author_id = ""
+        self.render()
+
+    def _close_story(self, _):
+        self.story_author_id = ""
+        self.render()
+
+    def _reply_story(self, author_id: str):
+        contact = next((c for c in self.contacts if c["id"] == author_id), None)
+        if not contact:
+            self.notice("أضف صاحب الحالة كصديق للرد")
+            return
+        self.story_author_id = ""
+        self.story_composer_open = False
+        self._open_conversation(contact)
+        account = self.api.user_id
+        self.draft = "رداً على حالتك: "
+        if account:
+            self.store.save_draft(account, contact["id"], self.draft)
+        self.render()
+
+    async def _delete_story(self, story: dict):
+        async def action():
+            await self.api.rpc("delete_story", story_id=story["id"])
+            self.story_author_id = ""
+            await self.refresh_data()
+            self.notice("حُذفت حالتك")
+        await self.perform(action)
+
+    def _story_ring(self, name: str, subtitle: str, gradient: list[str],
+                    on_click, unviewed: bool = True) -> ft.Control:
+        return ft.Column([
+            ft.Container(
+                ft.Container(
+                    self._avatar(name),
+                    width=58, height=58, alignment=ft.alignment.center,
+                ),
+                width=64, height=64, alignment=ft.alignment.center, border_radius=32,
+                gradient=ft.LinearGradient(colors=gradient if unviewed else ["#64748B", "#94A3B8"]),
+                padding=3, on_click=on_click,
+            ),
+            ft.Text(name, size=11, max_lines=1, width=72, text_align=ft.TextAlign.CENTER),
+            ft.Text(subtitle, size=9, color=ft.Colors.GREY_500),
+        ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=3)
+
+    def story_view(self):
+        self.content.scroll = None
+        self.content.spacing = 0
+        if hasattr(self, "content_container"):
+            self.content_container.padding = 0
+        account = self.api.user_id
+        header = ft.Container(
+            ft.Row([
+                ft.Text("الحالات", size=21, weight=ft.FontWeight.BOLD, expand=True),
+                ft.IconButton(ft.Icons.ADD_CIRCLE_OUTLINE, tooltip="إضافة حالة",
+                              on_click=lambda _: self._open_story_composer()),
+                ft.IconButton(ft.Icons.REFRESH, on_click=self.refresh_click, tooltip="تحديث"),
+            ], spacing=4),
+            padding=ft.padding.symmetric(horizontal=12, vertical=6),
+            bgcolor=ft.Colors.SURFACE,
+        )
+        if not account:
+            self.content.controls.append(ft.Column([
+                header,
+                ft.Container(self.card(
+                    "سجّل الدخول لمشاهدة الحالات",
+                    "تظهر حالات أصدقائك المقبولين فقط وتنتهي بعد 24 ساعة.",
+                    ft.Icons.AUTO_AWESOME,
+                    [ft.FilledButton("تسجيل الدخول", on_click=self.go_account)],
+                ), padding=16),
+            ], expand=True, spacing=0))
+            return
+        groups = self._story_groups()
+        my_group = next((g for g in groups if g["author_id"] == account), None)
+        others = [g for g in groups if g["author_id"] != account]
+        viewed = self.store.viewed_story_ids(account)
+        others.sort(key=lambda g: 0 if any(str(s["id"]) not in viewed for s in g["stories"]) else 1)
+        rings: list[ft.Control] = []
+        my_subtitle = f"{len(my_group['stories'])} حالة" if my_group else "أضف حالة"
+
+        def my_click(_):
+            if my_group:
+                self._open_story_viewer(account)
+            else:
+                self._open_story_composer()
+
+        rings.append(self._story_ring("حالتي", my_subtitle, [theme.PRIMARY, theme.PURPLE], my_click, True))
+        for group in others:
+            unviewed = any(str(s["id"]) not in viewed for s in group["stories"])
+            rings.append(self._story_ring(
+                group["display_name"], f"{len(group['stories'])} حالة",
+                [theme.PRIMARY, theme.PURPLE],
+                lambda _, author=group["author_id"]: self._open_story_viewer(author),
+                unviewed,
+            ))
+        tray = ft.Container(
+            ft.Row(rings, spacing=12, scroll=ft.ScrollMode.AUTO),
+            padding=ft.padding.symmetric(horizontal=12, vertical=10),
+            bgcolor=ft.Colors.SURFACE,
+            border=ft.border.only(bottom=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
+        )
+        body_items: list[ft.Control] = []
+        if self.story_composer_open:
+            bg_colors = STORY_BACKGROUNDS[self.story_bg % len(STORY_BACKGROUNDS)]
+            preview_text = self.story_draft.strip() or "اكتب حالتك…"
+            preview = ft.Container(
+                ft.Text(preview_text, size=22, color="white", weight=ft.FontWeight.BOLD,
+                        text_align=ft.TextAlign.CENTER),
+                height=180, alignment=ft.alignment.center, padding=20, border_radius=22,
+                gradient=ft.LinearGradient(colors=bg_colors),
+            )
+            draft_field = ft.TextField(
+                label="نص الحالة", multiline=True, max_length=640, value=self.story_draft,
+            )
+
+            def keep_story_draft(event):
+                self.story_draft = draft_field.value or ""
+                preview.content.value = self.story_draft.strip() or "اكتب حالتك…"
+                self.page.update()
+
+            draft_field.on_change = keep_story_draft
+            bg_chips = ft.Row([
+                ft.Container(
+                    width=42, height=42, border_radius=21,
+                    gradient=ft.LinearGradient(colors=colors),
+                    border=ft.border.all(3, "white") if index == self.story_bg else None,
+                    on_click=lambda _, value=index: self._set_story_bg(value),
+                )
+                for index, colors in enumerate(STORY_BACKGROUNDS)
+            ], spacing=8)
+
+            async def publish(_):
+                async def action():
+                    text = (draft_field.value or self.story_draft or "").strip()
+                    if not text:
+                        raise ValueError("اكتب نص الحالة أولاً")
+                    payload = json.dumps(
+                        {"kind": "story", "text": text, "bg": self.story_bg},
+                        ensure_ascii=False,
+                    )
+                    await self.api.rpc("publish_story", message_body=payload)
+                    self.story_draft = ""
+                    self.story_bg = 0
+                    self.story_composer_open = False
+                    await self.refresh_data()
+                    self.notice("نُشرت حالتك لمدة 24 ساعة")
+                await self.perform(action)
+
+            body_items.append(self.card(
+                "حالة جديدة", "تظهر للأصدقاء المقبولين فقط وتنتهي بعد 24 ساعة.",
+                ft.Icons.AUTO_AWESOME, [
+                    preview, draft_field, bg_chips,
+                    ft.Row([
+                        ft.FilledButton("نشر الحالة", on_click=publish),
+                        ft.TextButton("إلغاء", on_click=lambda _: self._close_composer()),
+                    ]),
+                ],
+            ))
+        elif self.story_author_id:
+            group = next((g for g in groups if g["author_id"] == self.story_author_id), None)
+            if not group:
+                self.story_author_id = ""
+                body_items.append(ft.Text("انتهت هذه الحالة", color=ft.Colors.GREY_400))
+            else:
+                stories = group["stories"]
+                self.story_index = min(self.story_index, len(stories) - 1)
+                story = stories[self.story_index]
+                text, bg_index = self._story_parsed(story)
+                colors = STORY_BACKGROUNDS[bg_index]
+                progress = ft.Row([
+                    ft.Container(
+                        height=4, expand=True, border_radius=2,
+                        bgcolor="white" if index <= self.story_index else "#55FFFFFF",
+                    )
+                    for index in range(len(stories))
+                ], spacing=4)
+                is_mine = group["author_id"] == account
+                actions = [
+                    ft.IconButton(ft.Icons.ARROW_BACK, on_click=self._story_prev, tooltip="السابق"),
+                    ft.IconButton(ft.Icons.ARROW_FORWARD, on_click=self._story_next, tooltip="التالي"),
+                    ft.FilledTonalButton("رد", on_click=lambda _: self._reply_story(group["author_id"])),
+                ]
+                if is_mine:
+                    actions.append(ft.TextButton(
+                        "حذف الحالة", on_click=lambda _, item=story: self._delete_story(item),
+                    ))
+                actions.append(ft.IconButton(ft.Icons.CLOSE, on_click=self._close_story, tooltip="إغلاق"))
+                body_items.append(ft.Container(
+                    ft.Column([
+                        progress,
+                        ft.Row([
+                            self._avatar(group["display_name"]),
+                            ft.Column([
+                                ft.Text(group["display_name"], weight=ft.FontWeight.BOLD, color="white"),
+                                ft.Text(self._story_remaining(story.get("expires_at", "")),
+                                        size=10, color="#E2E8F0"),
+                            ], expand=True, spacing=0),
+                        ], spacing=8),
+                        ft.Container(
+                            ft.Text(text, size=22, color="white", weight=ft.FontWeight.BOLD,
+                                    selectable=True, text_align=ft.TextAlign.CENTER),
+                            expand=True, alignment=ft.alignment.center, padding=16,
+                        ),
+                        ft.Row(actions, alignment=ft.MainAxisAlignment.CENTER, spacing=4),
+                    ], expand=True, spacing=10),
+                    height=390, padding=18, border_radius=24,
+                    gradient=ft.LinearGradient(colors=colors),
+                    shadow=ft.BoxShadow(blur_radius=18, color="#33000000"),
+                ))
+        else:
+            if my_group:
+                body_items.append(ft.Text("حالاتي", size=14, weight=ft.FontWeight.BOLD,
+                                          color=ft.Colors.GREY_400))
+                for story in my_group["stories"]:
+                    text, _ = self._story_parsed(story)
+                    body_items.append(self.card(
+                        "حالتي", text[:140], ft.Icons.AUTO_AWESOME,
+                        [ft.Row([
+                            ft.TextButton("عرض", on_click=lambda _, a=account: self._open_story_viewer(a)),
+                            ft.TextButton("حذف", on_click=lambda _, s=story: self._delete_story(s)),
+                        ])],
+                    ))
+            if others:
+                body_items.append(ft.Text("حالات الأصدقاء", size=14, weight=ft.FontWeight.BOLD,
+                                          color=ft.Colors.GREY_400))
+                for group in others:
+                    first = group["stories"][0]
+                    text, _ = self._story_parsed(first)
+                    unviewed = any(str(s["id"]) not in viewed for s in group["stories"])
+                    body_items.append(self.card(
+                        group["display_name"],
+                        ("جديدة • " if unviewed else "") + text[:140],
+                        ft.Icons.CIRCLE_OUTLINED,
+                        [ft.Row([
+                            ft.TextButton("عرض الحالة", on_click=lambda _, a=group["author_id"]:
+                                          self._open_story_viewer(a)),
+                            ft.Text(self._story_remaining(first.get("expires_at", "")), size=10),
+                        ])],
+                    ))
+            if not my_group and not others:
+                body_items.append(ft.Text("لا توجد حالات نشطة الآن. شارك أول لحظة!",
+                                          color=ft.Colors.GREY_400, text_align=ft.TextAlign.CENTER))
+        body = ft.ListView(
+            controls=body_items, expand=True, spacing=10,
+            padding=ft.padding.symmetric(horizontal=12, vertical=10),
+        )
+        self.content.controls.append(ft.Column([header, tray, body], expand=True, spacing=0))
+
+    def _open_story_composer(self):
+        self.story_author_id = ""
+        self.story_composer_open = True
+        self.render()
+
+    def _close_composer(self):
+        self.story_composer_open = False
+        self.render()
+
+    def _set_story_bg(self, value: int):
+        self.story_bg = value
+        self.render()
 
     def explore_view(self):
         self._fly_card()

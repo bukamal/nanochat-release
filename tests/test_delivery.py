@@ -192,6 +192,17 @@ def test_local_content_is_encrypted_at_rest(tmp_path):
     reopened.close()
 
 
+def test_story_views_are_local_and_scoped(tmp_path):
+    store = LocalStore(tmp_path / "local.db")
+    store.mark_story_viewed("alice", "s1")
+    store.mark_story_viewed("alice", "s1")
+    assert store.viewed_story_ids("alice") == {"s1"}
+    assert store.viewed_story_ids("bob") == set()
+    store.forget_account("alice")
+    assert store.viewed_story_ids("alice") == set()
+    store.close()
+
+
 def test_conversation_flags_are_local_and_validated(tmp_path):
     store = LocalStore(tmp_path / "local.db")
     store.set_conversation_flag("alice", "bob", "pinned", True)

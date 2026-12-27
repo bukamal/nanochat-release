@@ -268,6 +268,47 @@ def test_voice_media_controls_and_duration(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_story_tray_composer_and_viewer_render(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(Page())
+    app.finish_onboarding()
+    app.api.session = {"user": {"id": "alice"}}
+    app.profile = {"nano_id": 10000000}
+    app.contacts = [{"id": "bob", "nano_id": 10000001, "display_name": "Bob",
+                     "status": "accepted", "incoming": True}]
+    expires = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    app.stories = [
+        {"id": "s1", "author_id": "alice", "display_name": "Alice",
+         "body": json.dumps({"kind": "story", "text": "حالتي", "bg": 1}, ensure_ascii=False),
+         "expires_at": expires},
+        {"id": "s2", "author_id": "bob", "display_name": "Bob",
+         "body": "حالة بوب", "expires_at": expires},
+    ]
+    app.tab = 1
+    app.render()
+    assert app.content.controls
+    app._open_story_composer()
+    assert app.story_composer_open is True
+    app.render()
+    assert app.content.controls
+    app._close_composer()
+    app._open_story_viewer("bob")
+    assert app.story_author_id == "bob"
+    app.render()
+    assert app.content.controls
+    assert "s2" in app.store.viewed_story_ids("alice")
+    app._story_next(None)
+    app._close_story(None)
+    assert app.story_author_id == ""
+    app.render()
+    app.store.close()
+
+
 def test_media_descriptor_controls_render(tmp_path, monkeypatch):
     import json
 

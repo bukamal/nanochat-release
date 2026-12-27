@@ -11,6 +11,20 @@ class CloudError(Exception):
     pass
 
 
+def friendly_error(status: int) -> str:
+    if status == 429:
+        return "محاولات كثيرة خلال وقت قصير؛ انتظر قليلاً ثم أعد المحاولة"
+    if status in (401, 403):
+        return "انتهت الجلسة أو لا تملك صلاحية؛ سجّل الدخول مجدداً"
+    if status == 422:
+        return "خدمة التحقق غير متاحة لهذا الحساب حالياً؛ تحقق من إعدادات البريد"
+    if status == 400:
+        return "البيانات غير صالحة؛ تحقق من البريد الإلكتروني والرمز"
+    if status >= 500:
+        return "الخدمة تواجه مشكلة مؤقتة؛ حاول لاحقاً"
+    return f"رفضت الخدمة الطلب ({status})؛ تحقق من الإعدادات"
+
+
 class SupabaseAPI:
     def __init__(self, settings: Settings, transport=None):
         self.settings = settings
@@ -41,7 +55,7 @@ class SupabaseAPI:
             raise CloudError("تعذّر الاتصال؛ الرسائل المعلقة محفوظة محلياً") from exc
         if response.is_error:
             # Do not expose server response bodies (tokens/internal details) in UI/logs.
-            raise CloudError(f"رفضت الخدمة الطلب ({response.status_code})؛ تحقق من الجلسة والإعدادات")
+            raise CloudError(friendly_error(response.status_code))
         return response.json() if response.content else None
 
     def _set_session(self, session: dict) -> None:

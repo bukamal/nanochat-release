@@ -44,7 +44,17 @@ jobs:
           echo "SUPABASE_KEY = '$SUPABASE_KEY'" >> src/nanochat/build_defaults.py
 
       - name: Build APK
-        run: flet build apk -v
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          FLET_ANDROID_SIGNING_KEY_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          FLET_ANDROID_SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/nanochat.jks"
+          flet build apk -v \
+            --android-signing-key-store "$RUNNER_TEMP/nanochat.jks" \
+            --android-signing-key-alias "${KEY_ALIAS:-nanochat}" \
+            --build-number "${GITHUB_RUN_NUMBER}"
 
       - name: Publish raw APK as release asset
         env:

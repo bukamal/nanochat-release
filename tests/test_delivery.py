@@ -150,3 +150,39 @@ def test_friendly_errors():
     assert "محاولات كثيرة" in friendly_error(429)
     assert "الجلسة" in friendly_error(401)
     assert "مؤقتة" in friendly_error(503)
+
+
+def test_restore_session_persists_rotated_token():
+    import asyncio
+
+    seen = []
+
+    def transport(request):
+        assert request.url.path == "/auth/v1/token"
+        assert "grant_type=refresh_token" in str(request.url)
+        return httpx.Response(200, json={
+            "user": {"id": "bob"}, "access_token": "new-access",
+            "refresh_token": "rotated", "expires_in": 3600,
+        })
+
+    async def scenario():
+        api = SupabaseAPI(Settings("https://example.supabase.co", "public"), httpx.MockTransport(transport))
+        api.on_session_changed = lambda session: seen.append(session.get("refresh_token"))
+        await api.restore_session("old-refresh")
+        assert api.user_id == "bob"
+        assert seen == ["rotated"]
+        await api.close()
+
+    asyncio.run(scenario())
+
+
+def test_forget_account_clears_messages_only(tmp_path):
+    store = LocalStore(tmp_path / "local.db")
+    store.queue("alice", "bob", "hello")
+    store.queue("carol", "bob", "hi")
+    store.save_note("keep me")
+    store.forget_account("alice")
+    assert store.conversation("alice", "bob") == []
+    assert len(store.conversation("carol", "bob")) == 1
+    assert len(store.notes()) == 1
+    store.close()

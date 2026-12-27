@@ -16,7 +16,8 @@ class Page:
         pass
 
     def run_task(self, task):
-        task.close()
+        if hasattr(task, "close"):
+            task.close()
 
 
 def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):

@@ -192,6 +192,19 @@ def test_local_content_is_encrypted_at_rest(tmp_path):
     reopened.close()
 
 
+def test_message_search_and_local_delete(tmp_path):
+    store = LocalStore(tmp_path / "local.db")
+    first = store.queue("alice", "bob", "رسالة عن القهوة")
+    second = store.queue("alice", "bob", "رسالة أخرى")
+    assert [m["id"] for m in store.search_messages("alice", "القهوة")] == [first]
+    assert store.search_messages("bob", "القهوة") == []
+    store.delete_message("alice", first)
+    assert store.conversation("alice", "bob")[0]["id"] == second
+    store.delete_message("bob", second)
+    assert len(store.conversation("alice", "bob")) == 1
+    store.close()
+
+
 def test_drafts_are_encrypted_and_account_scoped(tmp_path):
     import sqlite3
 

@@ -177,6 +177,30 @@ class LocalStore:
             )
             return [self._decrypt_row(row) for row in rows]
 
+    def delete_message(self, account: str, message_id: str) -> None:
+        with self._lock, self.db:
+            self.db.execute(
+                "DELETE FROM messages WHERE account=? AND id=?", (account, message_id)
+            )
+
+    def search_messages(self, account: str, query: str, limit: int = 100) -> list[dict]:
+        query = query.strip().lower()
+        if not query:
+            return []
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM messages WHERE account=? ORDER BY created_at DESC LIMIT 500",
+                (account,),
+            )
+            matches = []
+            for row in rows:
+                item = self._decrypt_row(row)
+                if query in str(item["body"]).lower():
+                    matches.append(item)
+                    if len(matches) >= limit:
+                        break
+            return matches
+
     def mark_seen(self, account: str, peer: str) -> None:
         with self._lock, self.db:
             self.db.execute(

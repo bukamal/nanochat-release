@@ -163,6 +163,39 @@ def test_fly_map_and_ocean_render_and_animate(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_reply_search_and_message_actions_render(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(Page())
+    app.finish_onboarding()
+    app.api.session = {"user": {"id": "alice"}}
+    app.peer = {"id": "bob", "nano_id": 10000001, "display_name": "Bob"}
+    original_id = app.store.queue("alice", "bob", "الرسالة الأصلية")
+    reply = json.dumps({"kind": "reply", "text": "رد خاص", "reply_to": original_id},
+                       ensure_ascii=False)
+    app.store.queue("alice", "bob", reply)
+    assert app._reply_descriptor(reply)["text"] == "رد خاص"
+    assert app._message_text(reply) == "رد خاص"
+    app.tab = 0
+    app.render()
+    app.search_mode = True
+    app.search_query = "رد خاص"
+    app.render()
+    assert app.message_list is not None
+    app.search_mode = False
+    app.search_query = ""
+    app.selected_message_id = original_id
+    app.render()
+    assert app.content.controls
+    app.reply_to = {"id": original_id, "preview": "الرسالة الأصلية"}
+    app.render()
+    assert app.content.controls
+    app.store.close()
+
+
 def test_media_descriptor_controls_render(tmp_path, monkeypatch):
     import json
 

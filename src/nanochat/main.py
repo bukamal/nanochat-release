@@ -141,6 +141,11 @@ class NanoChat:
         self._near_bottom = True
         self.message_list: ft.ListView | None = None
         self.jump_button: ft.Control | None = None
+        self.reply_to: dict | None = None
+        self.selected_message_id: str | None = None
+        self.search_mode = False
+        self.search_query = ""
+        self.media_downloading: set[str] = set()
         self._fly_plane: ft.Control | None = None
         self._wave_controls: list[ft.Control] = []
         self._sync_wakeup = asyncio.Event()
@@ -379,6 +384,10 @@ class NanoChat:
         self.draft = ""
         self.report_mode = False
         self._near_bottom = True
+        self.reply_to = None
+        self.selected_message_id = None
+        self.search_mode = False
+        self.search_query = ""
         self.render()
 
     @staticmethod
@@ -580,6 +589,10 @@ class NanoChat:
             self.icebreaker = ""
             self._near_bottom = True
             self.report_mode = False
+            self.reply_to = None
+            self.selected_message_id = None
+            self.search_mode = False
+            self.search_query = ""
             self.render()
             if hasattr(self.page, "run_task"):
                 self.page.run_task(self._mark_read(person["id"]))
@@ -621,6 +634,31 @@ class NanoChat:
         return None
 
     @staticmethod
+    def _reply_descriptor(body: str) -> dict | None:
+        try:
+            data = json.loads(body)
+        except (TypeError, ValueError):
+            return None
+        if (
+            isinstance(data, dict)
+            and data.get("kind") == "reply"
+            and isinstance(data.get("text"), str)
+            and data.get("reply_to")
+        ):
+            return data
+        return None
+
+    @staticmethod
+    def _message_text(body: str) -> str:
+        media = NanoChat._media_descriptor(body)
+        if media:
+            return f"📎 {media.get('name') or 'ملف'}"
+        reply = NanoChat._reply_descriptor(body)
+        if reply:
+            return reply["text"]
+        return body
+
+    @staticmethod
     def _media_cache_path(media: dict) -> Path:
         folder = data_directory() / "media"
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -629,15 +667,22 @@ class NanoChat:
         return folder / f"{media['id']}_{safe}"
 
     async def _download_media(self, media: dict):
+        media_id = str(media["id"])
+
         async def action():
-            blob = await self.api.download_media(str(media["path"]))
-            plain = decrypt_media(blob, str(media["key"]))
-            target = self._media_cache_path(media)
-            target.write_bytes(plain)
-            target.chmod(0o600)
-            self.media_files[str(media["id"])] = target
+            self.media_downloading.add(media_id)
             self.render()
-            self.notice("فُك تشفير الملف وحُفظ محلياً")
+            try:
+                blob = await self.api.download_media(str(media["path"]))
+                plain = decrypt_media(blob, str(media["key"]))
+                target = self._media_cache_path(media)
+                target.write_bytes(plain)
+                target.chmod(0o600)
+                self.media_files[media_id] = target
+                self.notice("فُك تشفير الملف وحُفظ محلياً")
+            finally:
+                self.media_downloading.discard(media_id)
+                self.render()
         await self.perform(action)
 
     def _media_controls(self, media: dict) -> list[ft.Control]:
@@ -658,6 +703,11 @@ class NanoChat:
                     src=str(cached), width=220, height=220, fit=ft.ImageFit.COVER, border_radius=12,
                 ))
             controls.append(ft.Text(f"محفوظ محلياً: {cached.name}", size=10))
+        elif str(media["id"]) in self.media_downloading:
+            controls.append(ft.Row([
+                ft.ProgressRing(width=16, height=16, stroke_width=2),
+                ft.Text("جارٍ فك التشفير…", size=11),
+            ], spacing=6))
         else:
             def download(_):
                 if hasattr(self.page, "run_task"):
@@ -667,6 +717,7 @@ class NanoChat:
             controls.append(ft.TextButton(
                 "تنزيل وفك التشفير", icon=ft.Icons.DOWNLOAD, on_click=download,
             ))
+        controls.append(ft.Text("مشفّر • يُحذف تلقائياً بعد 7 أيام", size=9, color="#CBD5E1"))
         return controls
 
     def _media_picked(self, event, peer: dict):
@@ -772,6 +823,16 @@ class NanoChat:
         controls.append(ft.Text(self._short_time(message["created_at"]), size=10, color="#E2E8F0"))
         return ft.Row(controls, spacing=4, alignment=ft.MainAxisAlignment.END)
 
+    def _select_message(self, message: dict):
+        self.selected_message_id = message["id"]
+        self.render()
+
+    def _toggle_search(self, _):
+        self.search_mode = not self.search_mode
+        if not self.search_mode:
+            self.search_query = ""
+        self.render()
+
     @staticmethod
     def _separator(label: str) -> ft.Row:
         return ft.Row([
@@ -795,7 +856,15 @@ class NanoChat:
         unread = self.store.unread_count(account, peer["id"]) if account else 0
         if account:
             self.store.mark_seen(account, peer["id"])
-        messages = self.store.conversation(account, peer["id"]) if account else []
+        all_messages = self.store.conversation(account, peer["id"]) if account else []
+        reply_lookup = {message["id"]: message for message in all_messages}
+        query = self.search_query.strip().lower()
+        messages = all_messages
+        if query:
+            messages = [
+                message for message in all_messages
+                if query in self._message_text(message["body"]).lower()
+            ]
 
         def messages_scrolled(event):
             self._near_bottom = (event.max_scroll_extent - event.pixels) < 140
@@ -818,11 +887,15 @@ class NanoChat:
         if self.icebreaker:
             bubbles.append(self.card("❄️ كسر الجليد", self.icebreaker, ft.Icons.LIGHTBULB_OUTLINE))
         if not messages and not self.icebreaker:
+            empty_text = "لا نتائج للبحث" if query else "ابدأ المحادثة برسالة مشفرة"
             bubbles.append(ft.Container(
-                ft.Text("ابدأ المحادثة برسالة مشفرة", size=13, color=ft.Colors.GREY_500),
+                ft.Text(empty_text, size=13, color=ft.Colors.GREY_500),
                 alignment=ft.alignment.center, padding=24,
             ))
-        unread_index = len(messages) - unread if unread and unread <= len(messages) else -1
+        unread_index = (
+            len(messages) - unread
+            if unread and not query and unread <= len(messages) else -1
+        )
         previous = None
         for index, message in enumerate(messages):
             current_date = self._date_label(message["created_at"])
@@ -832,9 +905,28 @@ class NanoChat:
             if index == unread_index:
                 bubbles.append(self._separator("رسائل جديدة"))
             media = self._media_descriptor(message["body"])
-            body_controls = self._media_controls(media) if media else [
-                ft.Text(message["body"], selectable=True, color="white")
-            ]
+            reply = self._reply_descriptor(message["body"])
+            if media:
+                body_controls = self._media_controls(media)
+            elif reply:
+                original = reply_lookup.get(str(reply["reply_to"]))
+                preview = self._message_text(original["body"]) if original else "رسالة سابقة"
+                if len(preview) > 120:
+                    preview = preview[:119] + "…"
+                body_controls = [
+                    ft.Container(
+                        ft.Column([
+                            ft.Text("رداً على", size=9, color="#CBD5E1"),
+                            ft.Text(preview, size=11, max_lines=2, color="white"),
+                        ], spacing=2, tight=True),
+                        padding=ft.padding.only(left=8, right=8, top=6, bottom=6),
+                        border=ft.border.only(left=ft.BorderSide(3, "#67E8F9")),
+                        bgcolor="#33000000", border_radius=8,
+                    ),
+                    ft.Text(reply["text"], selectable=True, color="white"),
+                ]
+            else:
+                body_controls = [ft.Text(message["body"], selectable=True, color="white")]
             next_message = messages[index + 1] if index + 1 < len(messages) else None
             show_meta = not (next_message and self._same_group(message, next_message))
             content = [*body_controls]
@@ -853,6 +945,8 @@ class NanoChat:
                 ),
                 margin=ft.margin.only(left=52 if outgoing else 0, right=0 if outgoing else 52),
                 shadow=ft.BoxShadow(blur_radius=8, color="#22000000"),
+                border=ft.border.all(2, "#67E8F9") if self.selected_message_id == message["id"] else None,
+                on_long_press=lambda _, item=message: self._select_message(item),
             )
             bubbles.append(bubble)
             previous = message
@@ -880,11 +974,17 @@ class NanoChat:
                 body = (composer.value or "").strip()
                 if not body:
                     raise ValueError("اكتب رسالة أولاً")
+                if self.reply_to:
+                    body = json.dumps({
+                        "kind": "reply", "text": body, "reply_to": self.reply_to["id"],
+                    }, ensure_ascii=False)
                 self.store.queue(account, peer["id"], body)
                 if account:
                     self.store.save_draft(account, peer["id"], "")
                 self.draft = ""
                 composer.value = ""
+                self.reply_to = None
+                self.selected_message_id = None
                 self._near_bottom = True
                 self.render()
                 await self.api.sync(self.store)
@@ -944,6 +1044,7 @@ class NanoChat:
                     ft.Text(subtitle, size=11,
                             color=ft.Colors.GREEN if self.typing_peer_id == peer["id"] else ft.Colors.GREY_400),
                 ], expand=True, spacing=0),
+                ft.IconButton(ft.Icons.SEARCH, on_click=self._toggle_search, tooltip="بحث في المحادثة"),
                 ft.Icon(ft.Icons.LOCK, size=16, color=ft.Colors.GREEN),
                 ft.PopupMenuButton(
                     icon=ft.Icons.MORE_VERT,
@@ -974,7 +1075,89 @@ class NanoChat:
             ft.Container(self.jump_button, right=16, bottom=16),
         ], expand=True)
 
+        search_bar = None
+        if self.search_mode:
+            search_field = ft.TextField(
+                value=self.search_query, label="ابحث في المحادثة", expand=True, dense=True,
+            )
+
+            def apply_search(_):
+                self.search_query = search_field.value or ""
+                self.render()
+
+            search_bar = ft.Container(
+                ft.Row([
+                    search_field,
+                    ft.IconButton(ft.Icons.SEARCH, on_click=apply_search, tooltip="بحث"),
+                    ft.IconButton(ft.Icons.CLOSE, on_click=self._toggle_search, tooltip="إغلاق البحث"),
+                ], spacing=4),
+                padding=ft.padding.symmetric(horizontal=8, vertical=6),
+                bgcolor=ft.Colors.SURFACE,
+                border=ft.border.only(bottom=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
+            )
+
         composer_children: list[ft.Control] = []
+        selected = next(
+            (message for message in all_messages if message["id"] == self.selected_message_id), None
+        )
+        if selected:
+            selected_preview = self._message_text(selected["body"])
+            if len(selected_preview) > 90:
+                selected_preview = selected_preview[:89] + "…"
+
+            def start_reply(_, item=selected):
+                self.reply_to = {"id": item["id"], "preview": self._message_text(item["body"])[:120]}
+                self.selected_message_id = None
+                self.render()
+
+            def copy_message(_, item=selected):
+                text = self._message_text(item["body"])
+                if hasattr(self.page, "set_clipboard"):
+                    try:
+                        self.page.set_clipboard(text)
+                        self.notice("نُسخت الرسالة")
+                    except Exception:
+                        self.notice("تعذر النسخ")
+                else:
+                    self.notice("النسخ غير متاح في هذه البيئة")
+                self.selected_message_id = None
+                self.render()
+
+            def delete_message(_, item=selected):
+                if account:
+                    self.store.delete_message(account, item["id"])
+                self.selected_message_id = None
+                self.reply_to = None if self.reply_to and self.reply_to["id"] == item["id"] else self.reply_to
+                self.render()
+                self.notice("حُذفت الرسالة محلياً")
+
+            def cancel_select(_):
+                self.selected_message_id = None
+                self.render()
+
+            composer_children.append(ft.Container(
+                ft.Row([
+                    ft.Text(f"رسالة محددة: {selected_preview}", expand=True, size=12, max_lines=1),
+                    ft.IconButton(ft.Icons.REPLY, on_click=start_reply, tooltip="رد"),
+                    ft.IconButton(ft.Icons.CONTENT_COPY, on_click=copy_message, tooltip="نسخ"),
+                    ft.IconButton(ft.Icons.DELETE_OUTLINE, on_click=delete_message, tooltip="حذف محلياً"),
+                    ft.IconButton(ft.Icons.CLOSE, on_click=cancel_select, tooltip="إلغاء"),
+                ], spacing=2),
+                padding=8, bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST, border_radius=14,
+            ))
+        if self.reply_to:
+            def cancel_reply(_):
+                self.reply_to = None
+                self.render()
+
+            composer_children.append(ft.Container(
+                ft.Row([
+                    ft.Icon(ft.Icons.REPLY, size=16, color=ft.Colors.GREEN),
+                    ft.Text(f"رداً على: {self.reply_to['preview']}", expand=True, size=12, max_lines=1),
+                    ft.IconButton(ft.Icons.CLOSE, on_click=cancel_reply, tooltip="إلغاء الرد"),
+                ], spacing=4),
+                padding=8, bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST, border_radius=14,
+            ))
         if self.report_mode:
             composer_children.append(ft.Container(
                 ft.Column([
@@ -999,9 +1182,11 @@ class NanoChat:
             bgcolor=ft.Colors.SURFACE,
             border=ft.border.only(top=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
         )
-        self.content.controls.append(ft.Column([
-            header, messages_area, composer_panel,
-        ], expand=True, spacing=0))
+        sections: list[ft.Control] = [header]
+        if search_bar is not None:
+            sections.append(search_bar)
+        sections.extend([messages_area, composer_panel])
+        self.content.controls.append(ft.Column(sections, expand=True, spacing=0))
 
     def back_chats(self, _):
         self.peer = None
@@ -1009,6 +1194,10 @@ class NanoChat:
         self.typing_peer_id = ""
         self.report_mode = False
         self._near_bottom = True
+        self.reply_to = None
+        self.selected_message_id = None
+        self.search_mode = False
+        self.search_query = ""
         self.render()
 
     def show_notes(self, _):
@@ -1365,6 +1554,10 @@ class NanoChat:
         self.draft = ""
         self.report_mode = False
         self._near_bottom = True
+        self.reply_to = None
+        self.selected_message_id = None
+        self.search_mode = False
+        self.search_query = ""
         self.icebreaker = random.choice(ICEBREAKERS)
         self.tab = 0
         self.nav.selected_index = 0

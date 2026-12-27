@@ -1,6 +1,7 @@
 """Arabic-first responsive Flet client. No simulated users or fake delivery."""
 
 import asyncio
+from datetime import datetime
 
 import flet as ft
 
@@ -8,6 +9,9 @@ from nanochat import __version__, theme
 from nanochat.cloud import CloudError, SupabaseAPI
 from nanochat.config import Settings, data_directory
 from nanochat.local import LocalStore
+
+INTERESTS = ["", "سفر", "تقنية", "رياضة", "موسيقى", "قراءة", "ألعاب", "لغات", "فن", "طبخ"]
+LANGUAGES = ["العربية", "الإنجليزية", "الفرنسية", "التركية", "الإسبانية", "الألمانية"]
 
 
 class NanoChat:
@@ -22,7 +26,12 @@ class NanoChat:
         self.profile: dict = {}
         self.stories: list[dict] = []
         self.search_results: list[dict] = []
+        self.blocked: list[dict] = []
         self.bottle: dict | None = None
+        self.trip_waiting = False
+        self.trip_language = "العربية"
+        self.trip_interest = ""
+        self.draft = ""
         self.busy = False
         self.connected = True
         self.status = ft.Text("", size=12)
@@ -89,6 +98,7 @@ class NanoChat:
     def navigate(self, event):
         self.tab = int(event.control.selected_index)
         self.peer = None
+        self.draft = ""
         self.render()
 
     @staticmethod
@@ -98,6 +108,23 @@ class NanoChat:
                     ft.Text(title, weight=ft.FontWeight.BOLD, size=18, expand=True)]),
             ft.Text(subtitle, size=13), *(controls or []),
         ], spacing=12), padding=20, border_radius=20))
+
+    @staticmethod
+    def _short_time(value: str) -> str:
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone().strftime("%H:%M")
+        except (TypeError, ValueError):
+            return ""
+
+    @staticmethod
+    def _avatar(name: str) -> ft.Container:
+        letter = (name or "؟").strip()[:1] or "؟"
+        return ft.Container(
+            ft.Text(letter, color="white", weight=ft.FontWeight.BOLD, size=18),
+            width=42, height=42, alignment=ft.alignment.center,
+            gradient=ft.LinearGradient(colors=[theme.PRIMARY, theme.PURPLE]),
+            border_radius=21,
+        )
 
     def render(self):
         self.content.controls.clear()
@@ -148,14 +175,13 @@ class NanoChat:
                 result["display_name"], f"Nano ID: {result['nano_id']}", ft.Icons.PERSON_ADD,
                 [ft.TextButton("طلب تواصل", on_click=request)],
             ))
+        account = self.api.user_id
         for contact in self.contacts:
-            buttons = []
             if contact["status"] == "accepted":
-                def open_chat(_, person=contact):
-                    self.peer = person
-                    self.render()
-                buttons.append(ft.FilledTonalButton("فتح المحادثة", on_click=open_chat))
-            elif contact["status"] == "pending" and contact["incoming"]:
+                self._accepted_contact_tile(account, contact)
+                continue
+            buttons = []
+            if contact["status"] == "pending" and contact["incoming"]:
                 for label, accepted in [("قبول", True), ("رفض", False)]:
                     async def respond(_, person=contact, choice=accepted):
                         async def action():
@@ -171,39 +197,102 @@ class NanoChat:
         if not self.contacts:
             self.content.controls.append(ft.Text("لا توجد جهات اتصال بعد. لن نعرض مستخدمين وهميين."))
 
+    def _accepted_contact_tile(self, account: str, contact: dict):
+        last = self.store.last_message(account, contact["id"])
+        unread = self.store.unread_count(account, contact["id"])
+        if last:
+            preview = ("أنت: " if last["outgoing"] else "") + last["body"].replace("\n", " ")
+            if len(preview) > 48:
+                preview = preview[:47] + "…"
+            subtitle = preview
+        else:
+            subtitle = "ابدأ المحادثة"
+
+        def open_chat(_, person=contact):
+            self.peer = person
+            self.draft = ""
+            self.render()
+
+        badge = ft.Container(
+            ft.Text(str(unread), color="white", size=11, weight=ft.FontWeight.BOLD),
+            bgcolor=theme.PRIMARY, border_radius=10,
+            padding=ft.padding.symmetric(horizontal=7, vertical=2),
+        )
+        tile = ft.Card(ft.Container(ft.Row([
+            self._avatar(contact["display_name"]),
+            ft.Column([
+                ft.Text(contact["display_name"], weight=ft.FontWeight.BOLD, size=16),
+                ft.Text(subtitle, size=12, max_lines=1),
+            ], expand=True, spacing=2),
+            ft.Column([
+                ft.Text(self._short_time(last["created_at"]) if last else "", size=10),
+                badge if unread else ft.Container(),
+            ], horizontal_alignment=ft.CrossAxisAlignment.END, spacing=4),
+        ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=14, border_radius=20, on_click=open_chat),
+        )
+        self.content.controls.append(tile)
+
     def conversation_view(self):
         peer = self.peer
         account = self.api.user_id
+        if account:
+            self.store.mark_seen(account, peer["id"])
         self.content.controls.extend([
             ft.TextButton("العودة إلى المحادثات", on_click=self.back_chats),
-            ft.Text(peer["display_name"], size=24, weight=ft.FontWeight.BOLD),
+            ft.Row([self._avatar(peer["display_name"]),
+                    ft.Text(peer["display_name"], size=24, weight=ft.FontWeight.BOLD, expand=True)]),
             ft.Text("نسخة تطوير: الرسائل ليست مشفرة بين الطرفين بعد.", color=ft.Colors.AMBER),
         ])
         for message in self.store.conversation(account, peer["id"]):
             label = {"pending": "بانتظار الإرسال", "sent": "وصلت إلى خادم التسليم", "received": "محفوظة محلياً"}
             self.content.controls.append(ft.Container(
-                ft.Column([ft.Text(message["body"], selectable=True),
-                           ft.Text(label[message["state"]], size=10)]),
+                ft.Column([
+                    ft.Text(message["body"], selectable=True),
+                    ft.Row([
+                        ft.Text(label[message["state"]], size=10),
+                        ft.Text(self._short_time(message["created_at"]), size=10),
+                    ], spacing=6),
+                ]),
                 bgcolor=theme.PRIMARY if message["outgoing"] else theme.BLUE,
                 padding=14, border_radius=18,
                 margin=ft.margin.only(left=32 if message["outgoing"] else 0,
                                       right=0 if message["outgoing"] else 32),
             ))
-        composer = ft.TextField(label="اكتب رسالة", multiline=True, max_length=4000, expand=True)
+        composer = ft.TextField(label="اكتب رسالة", multiline=True, max_length=4000, expand=True,
+                                value=self.draft)
+
+        def keep_draft(_):
+            self.draft = composer.value or ""
+
+        composer.on_change = keep_draft
 
         async def send(_):
             async def action():
                 self.store.queue(account, peer["id"], composer.value or "")
+                self.draft = ""
+                composer.value = ""
                 self.render()
                 await self.api.sync(self.store)
                 self.render()
+            await self.perform(action)
+
+        async def unfriend(_):
+            async def action():
+                await self.api.rpc("remove_contact", peer_id=peer["id"])
+                self.peer = None
+                self.draft = ""
+                await self.refresh_data()
+                self.notice("أُزيلت الصداقة")
             await self.perform(action)
 
         async def block(_):
             async def action():
                 await self.api.rpc("block_user", peer_id=peer["id"])
                 self.peer = None
+                self.draft = ""
                 await self.refresh_data()
+                self.notice("تم الحظر")
             await self.perform(action)
 
         reason = ft.TextField(label="سبب الإبلاغ", max_length=1000)
@@ -216,12 +305,14 @@ class NanoChat:
 
         self.content.controls.extend([
             ft.Row([composer, ft.IconButton(ft.Icons.SEND_ROUNDED, on_click=send)]),
-            ft.TextButton("حظر هذا المستخدم", on_click=block), reason,
-            ft.TextButton("إرسال بلاغ", on_click=report),
+            ft.Row([ft.TextButton("إزالة الصديق", on_click=unfriend),
+                    ft.TextButton("حظر هذا المستخدم", on_click=block)]),
+            reason, ft.TextButton("إرسال بلاغ", on_click=report),
         ])
 
     def back_chats(self, _):
         self.peer = None
+        self.draft = ""
         self.render()
 
     def show_notes(self, _):
@@ -251,6 +342,7 @@ class NanoChat:
             async def action():
                 await self.api.rpc("publish_story", message_body=field.value or "")
                 await self.refresh_data()
+                self.notice("نُشرت حالتك لمدة 24 ساعة")
             await self.perform(action)
 
         self.content.controls.append(self.card(
@@ -262,11 +354,7 @@ class NanoChat:
             self.content.controls.append(self.card(story["display_name"], story["body"], ft.Icons.CIRCLE_OUTLINED))
 
     def explore_view(self):
-        self.content.controls.append(self.card(
-            "✈️ Nano Fly", "رحلات ثقافية وجواز سفر رقمي وتوافق باللغات والاهتمامات.",
-            ft.Icons.FLIGHT_TAKEOFF,
-            [ft.Text("قيد التطوير — لا توجد مطابقة أو رحلات وهمية.", size=12)],
-        ))
+        self._fly_card()
         message = ft.TextField(label="رسالة إلى شخص في مكان ما", multiline=True, max_length=1000)
 
         async def throw(_):
@@ -299,6 +387,62 @@ class NanoChat:
             self.card("🎙️ مكالمات وغرف", "دمج WebRTC وإشعارات الهاتف ضمن خارطة الطريق.", ft.Icons.CALL_OUTLINED),
         ])
 
+    def _fly_card(self):
+        if not self.api.user_id:
+            self.content.controls.append(self.card(
+                "✈️ Nano Fly", "سجّل الدخول للانطلاق في رحلة ثقافية مع شخص من لغة أخرى.",
+                ft.Icons.FLIGHT_TAKEOFF,
+            ))
+            return
+        language = ft.Dropdown(
+            label="لغة الرحلة", value=self.trip_language if self.trip_language in LANGUAGES else LANGUAGES[0],
+            options=[ft.dropdown.Option(item) for item in LANGUAGES], expand=True,
+        )
+        interest = ft.Dropdown(
+            label="الاهتمام (اختياري)", value=self.trip_interest if self.trip_interest in INTERESTS else "",
+            options=[ft.dropdown.Option(item, text=item or "أي اهتمام") for item in INTERESTS], expand=True,
+        )
+
+        async def start(_):
+            async def action():
+                self.trip_language = language.value or "العربية"
+                self.trip_interest = interest.value or ""
+                partners = await self.api.rpc("find_trip", trip_language=self.trip_language,
+                                              trip_interest=self.trip_interest)
+                if partners:
+                    await self._trip_found(partners[0])
+                else:
+                    self.trip_waiting = True
+                    self.notice("ننتظر رفيق رحلة مناسباً...")
+                    self.render()
+            await self.perform(action)
+
+        async def cancel(_):
+            async def action():
+                await self.api.rpc("cancel_trip")
+                self.trip_waiting = False
+                self.notice("أُلغيت الرحلة")
+                self.render()
+            await self.perform(action)
+
+        controls = [ft.Row([language, interest], spacing=10),
+                    ft.Row([ft.FilledButton("✈️ ابدأ الرحلة", on_click=start),
+                            ft.TextButton("إلغاء الانتظار", on_click=cancel)])]
+        subtitle = "رحلات ثقافية وتوافق باللغات والاهتمامات — نطابقك مع شخص جاهز الآن."
+        if self.trip_waiting:
+            subtitle = f"ننتظر رفيق رحلة (لغة: {self.trip_language})..."
+        self.content.controls.append(self.card("✈️ Nano Fly", subtitle, ft.Icons.FLIGHT_TAKEOFF, controls))
+
+    async def _trip_found(self, partner: dict):
+        self.trip_waiting = False
+        await self.refresh_data()
+        self.peer = {"id": partner["id"], "nano_id": partner["nano_id"], "display_name": partner["display_name"]}
+        self.draft = ""
+        self.tab = 0
+        self.nav.selected_index = 0
+        self.notice("وجدنا لك رفيق رحلة! ابدأ الحديث")
+        self.render()
+
     def go_account(self, _):
         self.tab = 3
         self.nav.selected_index = 3
@@ -317,8 +461,10 @@ class NanoChat:
 
             async def send_code(_):
                 async def action():
+                    if not (email.value or "").strip():
+                        raise ValueError("أدخل بريدك الإلكتروني أولاً")
                     await self.api.send_otp(email.value or "")
-                    self.notice("تحقق من بريدك. يجب إعداد قالب Supabase لإرسال رمز OTP")
+                    self.notice("أرسلنا رمز التحقق إلى بريدك. افحص الوارد والرسائل غير المرغوبة.")
                 await self.perform(action)
 
             async def verify(_):
@@ -352,7 +498,9 @@ class NanoChat:
                     await self.api.sign_out()
                 finally:
                     self.profile, self.contacts, self.stories, self.search_results = {}, [], [], []
-                    self.bottle = self.peer = None
+                    self.blocked, self.bottle, self.peer = [], None, None
+                    self.trip_waiting = False
+                    self.draft = ""
                     self.render()
             await self.perform(action)
 
@@ -363,6 +511,19 @@ class NanoChat:
             ft.Text("السجل المحلي غير مشفر في هذا الإصدار. لا تستخدم النسخة الحالية للمعلومات الحساسة."),
             ft.TextButton("تسجيل الخروج", on_click=logout),
         ])
+        if self.blocked:
+            self.content.controls.append(ft.Text("المستخدمون المحظورون", size=18, weight=ft.FontWeight.BOLD))
+            for person in self.blocked:
+                async def unblock(_, target=person):
+                    async def action():
+                        await self.api.rpc("unblock_user", peer_id=target["id"])
+                        await self.refresh_data()
+                        self.notice("أُلغي الحظر")
+                    await self.perform(action)
+                self.content.controls.append(self.card(
+                    person["display_name"], f"Nano ID: {person['nano_id']}", ft.Icons.BLOCK,
+                    [ft.TextButton("إلغاء الحظر", on_click=unblock)],
+                ))
 
     async def perform(self, action):
         if self.busy:
@@ -383,6 +544,7 @@ class NanoChat:
         self.profile = profiles[0] if profiles else {}
         self.contacts = await self.api.rpc("contact_list")
         self.stories = await self.api.rpc("story_feed")
+        self.blocked = await self.api.rpc("blocked_users")
         self.render()
 
     async def refresh_click(self, _):
@@ -391,15 +553,22 @@ class NanoChat:
     async def sync_loop(self):
         delay = 15
         while True:
-            await asyncio.sleep(delay)
+            await asyncio.sleep(4 if self.peer else delay)
             if not self.connected or not self.api.user_id or self.busy:
                 continue
             self.busy = True
             try:
                 received = await self.api.sync(self.store)
-                delay = 15
+                if self.trip_waiting:
+                    partners = await self.api.rpc("find_trip", trip_language=self.trip_language,
+                                                  trip_interest=self.trip_interest)
+                    if partners:
+                        await self._trip_found(partners[0])
                 if received:
-                    self.notice(f"وصلت {received} رسالة وحُفظت محلياً. افتح المحادثة لتحديث العرض")
+                    if self.peer:
+                        self.render()
+                    self.notice(f"وصلت {received} رسالة وحُفظت محلياً")
+                delay = 15
             except CloudError:
                 delay = min(delay * 2, 120)
             finally:

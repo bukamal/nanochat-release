@@ -16,7 +16,7 @@ class Page:
         pass
 
     def run_task(self, task):
-        pass
+        task.close()
 
 
 def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):
@@ -45,7 +45,13 @@ def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):
     app.blocked = [{"id": "carol", "nano_id": 10000002, "display_name": "Carol"}]
     app.tab = 3
     app.render()
+    app.passport = {"trips": 3, "partners": 2}
+    app.confirm_delete = True
+    app.tab = 3
+    app.render()
+    app.confirm_delete = False
     app.peer = app.contacts[0]
+    app.icebreaker = "ما آخر شيء جعلك تضحك؟"
     app.tab = 0
     app.store.queue("alice", "bob", "مرحباً")
     app.render()

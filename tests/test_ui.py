@@ -221,6 +221,24 @@ def test_reply_search_and_message_actions_render(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_voice_media_controls_and_duration(tmp_path, monkeypatch):
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(Page())
+    assert app._format_duration(65000) == "1:05"
+    assert app._format_duration(0) == "0:00"
+    audio_path = tmp_path / "voice.m4a"
+    audio_path.write_bytes(b"audio")
+    app.media_files["v1"] = audio_path
+    controls = app._media_controls({
+        "id": "v1", "name": "voice.m4a", "mime": "audio/mp4",
+        "size": 5000, "duration_ms": 12000,
+    })
+    assert controls
+    app.store.close()
+
+
 def test_media_descriptor_controls_render(tmp_path, monkeypatch):
     import json
 

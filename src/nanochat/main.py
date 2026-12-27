@@ -146,6 +146,13 @@ class NanoChat:
         self.search_mode = False
         self.search_query = ""
         self.media_downloading: set[str] = set()
+        self.recording = False
+        self.recorder = None
+        self.recording_path: Path | None = None
+        self.recording_started = 0.0
+        self.recording_elapsed = 0
+        self.recording_label: ft.Text | None = None
+        self._recording_token = 0
         self.wide = (getattr(self.page, "width", 0) or 0) >= 900
         self._fly_plane: ft.Control | None = None
         self._wave_controls: list[ft.Control] = []
@@ -716,20 +723,151 @@ class NanoChat:
                 self.render()
         await self.perform(action)
 
+    @staticmethod
+    def _format_duration(value) -> str:
+        try:
+            total = max(0, int(value) // 1000)
+        except (TypeError, ValueError):
+            return ""
+        return f"{total // 60}:{total % 60:02d}"
+
+    def _play_audio(self, path: Path):
+        if not hasattr(self.page, "overlay"):
+            self.notice("تشغيل الصوت غير متاح في هذه البيئة")
+            return
+        audio = ft.Audio(src=str(path), autoplay=True)
+        self.page.overlay.append(audio)
+        self.page.update()
+
+    async def _start_recording(self, peer: dict):
+        async def action():
+            if not self.api.user_id:
+                raise ValueError("سجّل الدخول أولاً")
+            if not hasattr(self.page, "overlay"):
+                raise ValueError("التسجيل غير متاح في هذه البيئة")
+            if getattr(self, "_audio_recorder", None) is None:
+                self._permission_handler = ft.PermissionHandler()
+                self._audio_recorder = ft.AudioRecorder(audio_encoder=ft.AudioEncoder.AACLC)
+                self.page.overlay.extend([self._permission_handler, self._audio_recorder])
+                self.page.update()
+            status = await self._permission_handler.request_permission_async(ft.PermissionType.MICROPHONE)
+            if status not in (ft.PermissionStatus.GRANTED, ft.PermissionStatus.LIMITED):
+                raise ValueError("يلزم منح إذن الميكروفون للتسجيل")
+            folder = data_directory() / "voice"
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path = folder / f"{uuid4()}.m4a"
+            started = await self._audio_recorder.start_recording_async(str(path))
+            if not started:
+                raise ValueError("تعذر بدء التسجيل")
+            self.recorder = self._audio_recorder
+            self.recording_path = path
+            self.recording = True
+            self.recording_started = time.time()
+            self.recording_elapsed = 0
+            self._recording_token += 1
+            token = self._recording_token
+            self.render()
+            if hasattr(self.page, "run_task"):
+                self.page.run_task(self._recording_timer(token))
+        await self.perform(action)
+
+    async def _stop_recording(self, peer: dict):
+        async def action():
+            if not self.recording or self.recorder is None:
+                return
+            duration_ms = max(0, int((time.time() - self.recording_started) * 1000))
+            result_path = await self.recorder.stop_recording_async()
+            candidate = Path(result_path) if result_path else self.recording_path
+            self.recording = False
+            self.recorder = None
+            self.recording_path = None
+            self.recording_label = None
+            self._recording_token += 1
+            if not candidate or not candidate.exists() or candidate.stat().st_size == 0:
+                self.render()
+                raise ValueError("التسجيل فارغ")
+            self.render()
+            await self._upload_and_send_media(
+                str(candidate), "voice.m4a", peer,
+                duration_ms=duration_ms, cleanup_source=True,
+            )
+        await self.perform(action)
+
+    async def _cancel_recording(self, _):
+        async def action():
+            if self.recorder is not None:
+                try:
+                    self.recorder.cancel_recording()
+                except Exception:
+                    pass
+            if self.recording_path is not None:
+                self.recording_path.unlink(missing_ok=True)
+            self.recording = False
+            self.recorder = None
+            self.recording_path = None
+            self.recording_label = None
+            self._recording_token += 1
+            self.render()
+        await self.perform(action)
+
+    async def _recording_timer(self, token: int):
+        while self.recording and token == self._recording_token:
+            await asyncio.sleep(1)
+            if not self.recording or token != self._recording_token:
+                break
+            self.recording_elapsed += 1
+            if self.recording_label is not None:
+                self.recording_label.value = (
+                    f"جارٍ التسجيل… {self._format_duration(self.recording_elapsed * 1000)}"
+                )
+                self.page.update()
+
     def _media_controls(self, media: dict) -> list[ft.Control]:
         name = str(media.get("name") or "ملف")
         try:
             size = int(media.get("size") or 0)
         except (TypeError, ValueError):
             size = 0
+        mime = str(media.get("mime") or "")
+        cached = self.media_files.get(str(media["id"]))
+        if mime.startswith("audio/"):
+            duration = self._format_duration(media.get("duration_ms"))
+            audio_label = f"رسالة صوتية • {duration}" if duration else "رسالة صوتية"
+            controls: list[ft.Control] = [ft.Row([
+                ft.Icon(ft.Icons.GRAPHIC_EQ, size=20),
+                ft.Text(audio_label, size=13, weight=ft.FontWeight.BOLD, expand=True),
+                ft.Text(f"{max(1, round(size / 1024))} KB", size=10, color="#CBD5E1"),
+            ], spacing=6)]
+            if cached and cached.exists():
+                def play(_):
+                    self._play_audio(cached)
+                controls.append(ft.Row([
+                    ft.TextButton("تشغيل", icon=ft.Icons.PLAY_ARROW, on_click=play),
+                    ft.Text("محفوظ محلياً", size=10, color="#CBD5E1"),
+                ], spacing=6))
+            elif str(media["id"]) in self.media_downloading:
+                controls.append(ft.Row([
+                    ft.ProgressRing(width=16, height=16, stroke_width=2),
+                    ft.Text("جارٍ فك التشفير…", size=11),
+                ], spacing=6))
+            else:
+                def download_audio(_):
+                    if hasattr(self.page, "run_task"):
+                        self.page.run_task(self._download_media(media))
+                    else:
+                        self.notice("التنزيل غير متاح في هذه البيئة")
+                controls.append(ft.TextButton(
+                    "تنزيل لتشغيل الرسالة الصوتية", icon=ft.Icons.DOWNLOAD, on_click=download_audio,
+                ))
+            controls.append(ft.Text("مشفّر • يُحذف تلقائياً بعد 7 أيام", size=9, color="#CBD5E1"))
+            return controls
         label = f"{name} • {max(1, round(size / 1024))} KB"
         controls: list[ft.Control] = [ft.Row([
             ft.Icon(ft.Icons.ATTACH_FILE, size=18),
             ft.Text(label, size=13, weight=ft.FontWeight.BOLD),
         ], spacing=6)]
-        cached = self.media_files.get(str(media["id"]))
         if cached and cached.exists():
-            if str(media.get("mime") or "").startswith("image/"):
+            if mime.startswith("image/"):
                 controls.append(ft.Image(
                     src=str(cached), width=220, height=220, fit=ft.ImageFit.COVER, border_radius=12,
                 ))
@@ -770,33 +908,41 @@ class NanoChat:
         else:
             self.notice("إرسال الملفات غير متاح في هذه البيئة")
 
-    async def _upload_and_send_media(self, file_path: str, name: str, peer: dict):
+    async def _upload_and_send_media(
+        self, file_path: str, name: str, peer: dict,
+        duration_ms: int | None = None, cleanup_source: bool = False,
+    ):
         account = self.api.user_id
         if not account:
             raise ValueError("سجّل الدخول أولاً")
-        data = Path(file_path).read_bytes()
-        if not data:
-            raise ValueError("الملف فارغ")
-        if len(data) > MAX_MEDIA_BYTES:
-            raise ValueError("حجم الملف أكبر من 10 ميغابايت")
-        media_id = str(uuid4())
-        blob, key = encrypt_media(data)
-        storage_path = f"{account}/{media_id}.bin"
-        mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
-        await self.api.upload_media(storage_path, blob)
-        await self.api.rpc(
-            "create_media", media_id=media_id, recipient_id=peer["id"],
-            storage_path=storage_path, size_bytes=len(data), content_type=mime, duration_ms=None,
-        )
-        descriptor = json.dumps({
-            "kind": "media", "id": media_id, "key": key, "path": storage_path,
-            "name": name, "mime": mime, "size": len(data),
-        }, ensure_ascii=False)
-        self.store.queue(account, peer["id"], descriptor)
-        self.render()
-        await self.api.sync(self.store)
-        self.render()
-        self.notice("أُرسل الملف مشفراً")
+        try:
+            data = Path(file_path).read_bytes()
+            if not data:
+                raise ValueError("الملف فارغ")
+            if len(data) > MAX_MEDIA_BYTES:
+                raise ValueError("حجم الملف أكبر من 10 ميغابايت")
+            media_id = str(uuid4())
+            blob, key = encrypt_media(data)
+            storage_path = f"{account}/{media_id}.bin"
+            mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            await self.api.upload_media(storage_path, blob)
+            await self.api.rpc(
+                "create_media", media_id=media_id, recipient_id=peer["id"],
+                storage_path=storage_path, size_bytes=len(data), content_type=mime,
+                duration_ms=duration_ms,
+            )
+            descriptor = json.dumps({
+                "kind": "media", "id": media_id, "key": key, "path": storage_path,
+                "name": name, "mime": mime, "size": len(data), "duration_ms": duration_ms,
+            }, ensure_ascii=False)
+            self.store.queue(account, peer["id"], descriptor)
+            self.render()
+            await self.api.sync(self.store)
+            self.render()
+            self.notice("أُرسلت الرسالة الصوتية" if mime.startswith("audio/") else "أُرسل الملف مشفراً")
+        finally:
+            if cleanup_source:
+                Path(file_path).unlink(missing_ok=True)
 
     @staticmethod
     def _message_state(message: dict) -> str:
@@ -1158,6 +1304,29 @@ class NanoChat:
             )
 
         composer_children: list[ft.Control] = []
+        if self.recording:
+            self.recording_label = ft.Text(
+                f"جارٍ التسجيل… {self._format_duration(self.recording_elapsed * 1000)}",
+                expand=True, size=12,
+            )
+
+            async def stop_voice(_):
+                await self._stop_recording(peer)
+
+            async def cancel_voice(_):
+                await self._cancel_recording(_)
+
+            composer_children.append(ft.Container(
+                ft.Row([
+                    ft.Icon(ft.Icons.MIC, color=ft.Colors.RED),
+                    self.recording_label,
+                    ft.IconButton(ft.Icons.STOP, on_click=stop_voice, tooltip="إيقاف وإرسال"),
+                    ft.IconButton(ft.Icons.CLOSE, on_click=cancel_voice, tooltip="إلغاء التسجيل"),
+                ], spacing=4),
+                padding=8, bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST, border_radius=14,
+            ))
+        else:
+            self.recording_label = None
         selected = next(
             (message for message in all_messages if message["id"] == self.selected_message_id), None
         )
@@ -1231,7 +1400,11 @@ class NanoChat:
                 ], spacing=6),
                 padding=12, bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST, border_radius=16,
             ))
+        async def start_voice(_):
+            await self._start_recording(peer)
+
         composer_children.append(ft.Row([
+            ft.IconButton(ft.Icons.MIC, on_click=start_voice, tooltip="تسجيل رسالة صوتية"),
             ft.IconButton(ft.Icons.ATTACH_FILE, on_click=pick_media, tooltip="إرفاق ملف مشفر"),
             composer,
             ft.IconButton(ft.Icons.SEND_ROUNDED, on_click=send, bgcolor=theme.PRIMARY,

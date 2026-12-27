@@ -192,6 +192,27 @@ def test_local_content_is_encrypted_at_rest(tmp_path):
     reopened.close()
 
 
+def test_drafts_are_encrypted_and_account_scoped(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "local.db"
+    store = LocalStore(path)
+    store.save_draft("alice", "bob", "مسودة خاصة")
+    assert store.draft("alice", "bob") == "مسودة خاصة"
+    assert store.draft("bob", "alice") == ""
+    raw = sqlite3.connect(path)
+    stored = raw.execute("SELECT body FROM drafts").fetchone()[0]
+    raw.close()
+    assert stored.startswith("enc:v1:")
+    assert "مسودة خاصة" not in stored
+    store.save_draft("alice", "bob", "   ")
+    assert store.draft("alice", "bob") == ""
+    store.save_draft("alice", "carol", "draft")
+    store.forget_account("alice")
+    assert store.draft("alice", "carol") == ""
+    store.close()
+
+
 def test_settings_and_local_bottles(tmp_path):
     store = LocalStore(tmp_path / "local.db")
     assert store.get_setting("onboarding_done") == ""

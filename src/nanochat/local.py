@@ -48,6 +48,10 @@ class LocalStore:
                 created_at TEXT NOT NULL, PRIMARY KEY(account,id)
             );
             CREATE INDEX IF NOT EXISTS bottles_account ON bottles(account,created_at);
+            CREATE TABLE IF NOT EXISTS drafts (
+                account TEXT NOT NULL, peer TEXT NOT NULL, body TEXT NOT NULL,
+                updated_at TEXT NOT NULL, PRIMARY KEY(account,peer)
+            );
         """)
         # Upgrade databases created before the seen flag existed.
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(messages)")}
@@ -58,7 +62,7 @@ class LocalStore:
         if "read_at" not in columns:
             self.db.execute("ALTER TABLE messages ADD COLUMN read_at TEXT")
         self._encrypt_legacy_rows()
-        self.db.execute("PRAGMA user_version=5")
+        self.db.execute("PRAGMA user_version=6")
 
     @staticmethod
     def _load_key(path: Path, key_path: Path | None) -> bytes:
@@ -219,6 +223,28 @@ class LocalStore:
             rows = self.db.execute("SELECT * FROM notes ORDER BY created_at DESC")
             return [self._decrypt_row(row) for row in rows]
 
+    def save_draft(self, account: str, peer: str, body: str) -> None:
+        body = body.strip()
+        with self._lock, self.db:
+            if not body:
+                self.db.execute("DELETE FROM drafts WHERE account=? AND peer=?", (account, peer))
+                return
+            self.db.execute(
+                "INSERT INTO drafts(account,peer,body,updated_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(account,peer) DO UPDATE SET body=excluded.body, updated_at=excluded.updated_at",
+                (account, peer, self._encrypt(body), self.timestamp()),
+            )
+
+    def draft(self, account: str, peer: str) -> str:
+        with self._lock:
+            row = self.db.execute(
+                "SELECT body FROM drafts WHERE account=? AND peer=?", (account, peer)
+            ).fetchone()
+            if not row:
+                return ""
+            value = self._decrypt(row["body"])
+            return value if isinstance(value, str) else ""
+
     def get_secret(self, key: str, default: str = "") -> str:
         with self._lock:
             row = self.db.execute(
@@ -287,6 +313,7 @@ class LocalStore:
         with self._lock, self.db:
             self.db.execute("DELETE FROM messages WHERE account=?", (account,))
             self.db.execute("DELETE FROM bottles WHERE account=?", (account,))
+            self.db.execute("DELETE FROM drafts WHERE account=?", (account,))
 
     def close(self) -> None:
         with self._lock:

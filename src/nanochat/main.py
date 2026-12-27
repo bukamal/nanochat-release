@@ -137,6 +137,10 @@ class NanoChat:
         self.admin_reports: list[dict] = []
         self.admin_usage: dict = {}
         self.media_files: dict[str, Path] = {}
+        self.report_mode = False
+        self._near_bottom = True
+        self.message_list: ft.ListView | None = None
+        self.jump_button: ft.Control | None = None
         self._fly_plane: ft.Control | None = None
         self._wave_controls: list[ft.Control] = []
         self._sync_wakeup = asyncio.Event()
@@ -195,10 +199,11 @@ class NanoChat:
             border_radius=ft.border_radius.only(bottom_left=28, bottom_right=28),
         )
         self.header = header
+        self.content_container = ft.Container(self.content, padding=16, expand=True)
         p.add(ft.SafeArea(ft.Column([
             header,
             ft.Container(self.status, padding=ft.padding.symmetric(horizontal=20, vertical=6)),
-            ft.Container(self.content, padding=16, expand=True), self.nav,
+            self.content_container, self.nav,
         ], spacing=0, expand=True), expand=True))
         self.render()
         p.run_task(self.restore_session())
@@ -372,6 +377,8 @@ class NanoChat:
         self.tab = int(event.control.selected_index)
         self.peer = None
         self.draft = ""
+        self.report_mode = False
+        self._near_bottom = True
         self.render()
 
     @staticmethod
@@ -401,6 +408,12 @@ class NanoChat:
 
     def render(self):
         self.content.controls.clear()
+        self.content.scroll = ft.ScrollMode.AUTO
+        self.content.spacing = 10
+        self.message_list = None
+        self.jump_button = None
+        if hasattr(self, "content_container"):
+            self.content_container.padding = 16
         if self.onboarding_step is not None:
             self._onboarding_view()
         elif self.tab == 0:
@@ -563,8 +576,10 @@ class NanoChat:
 
         def open_chat(_, person=contact):
             self.peer = person
-            self.draft = ""
+            self.draft = self.store.draft(account, person["id"]) if account else ""
             self.icebreaker = ""
+            self._near_bottom = True
+            self.report_mode = False
             self.render()
             if hasattr(self.page, "run_task"):
                 self.page.run_task(self._mark_read(person["id"]))
@@ -721,43 +736,137 @@ class NanoChat:
         except CloudError:
             pass
 
+    @staticmethod
+    def _date_label(value: str) -> str:
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone()
+        except (TypeError, ValueError):
+            return ""
+        if parsed.date() == datetime.now().astimezone().date():
+            return "اليوم"
+        return parsed.strftime("%Y-%m-%d")
+
+    @staticmethod
+    def _same_group(first: dict, second: dict) -> bool:
+        if first["outgoing"] != second["outgoing"]:
+            return False
+        try:
+            a = datetime.fromisoformat(first["created_at"].replace("Z", "+00:00"))
+            b = datetime.fromisoformat(second["created_at"].replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return False
+        return a.date() == b.date() and abs((b - a).total_seconds()) <= 300
+
+    def _message_meta(self, message: dict) -> ft.Row:
+        controls = []
+        if message["outgoing"]:
+            if message.get("read_at"):
+                icon, color = ft.Icons.DONE_ALL, "#38BDF8"
+            elif message.get("delivered_at"):
+                icon, color = ft.Icons.DONE_ALL, "#CBD5E1"
+            elif message["state"] == "sent":
+                icon, color = ft.Icons.CHECK, "#CBD5E1"
+            else:
+                icon, color = ft.Icons.SCHEDULE, "#CBD5E1"
+            controls.append(ft.Icon(icon, size=13, color=color))
+        controls.append(ft.Text(self._short_time(message["created_at"]), size=10, color="#E2E8F0"))
+        return ft.Row(controls, spacing=4, alignment=ft.MainAxisAlignment.END)
+
+    @staticmethod
+    def _separator(label: str) -> ft.Row:
+        return ft.Row([
+            ft.Container(ft.Divider(color=ft.Colors.OUTLINE_VARIANT), expand=True),
+            ft.Container(
+                ft.Text(label, size=10, color=ft.Colors.GREY_400),
+                bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                padding=ft.padding.symmetric(horizontal=10, vertical=4),
+                border_radius=12,
+            ),
+            ft.Container(ft.Divider(color=ft.Colors.OUTLINE_VARIANT), expand=True),
+        ], spacing=8)
+
     def conversation_view(self):
+        self.content.scroll = None
+        self.content.spacing = 0
+        if hasattr(self, "content_container"):
+            self.content_container.padding = 0
         peer = self.peer
         account = self.api.user_id
+        unread = self.store.unread_count(account, peer["id"]) if account else 0
         if account:
             self.store.mark_seen(account, peer["id"])
-        self.content.controls.extend([
-            ft.TextButton("العودة إلى المحادثات", on_click=self.back_chats),
-            ft.Row([self._avatar(peer["display_name"]),
-                    ft.Text(peer["display_name"], size=24, weight=ft.FontWeight.BOLD, expand=True)]),
-            ft.Row([ft.Icon(ft.Icons.LOCK, size=14, color=ft.Colors.GREEN),
-                    ft.Text("الرسائل مشفرة من طرف إلى طرف — الخادم لا يقرأ محتواها", size=11)]),
-        ])
+        messages = self.store.conversation(account, peer["id"]) if account else []
+
+        def messages_scrolled(event):
+            self._near_bottom = (event.max_scroll_extent - event.pixels) < 140
+            if self.message_list is not None:
+                self.message_list.auto_scroll = self._near_bottom
+            if self.jump_button is not None:
+                self.jump_button.visible = not self._near_bottom
+                self.page.update()
+
+        def jump_latest(_):
+            self._near_bottom = True
+            if self.message_list is not None:
+                self.message_list.auto_scroll = True
+                self.message_list.scroll_to(offset=10**9, duration=250)
+            if self.jump_button is not None:
+                self.jump_button.visible = False
+            self.page.update()
+
+        bubbles: list[ft.Control] = []
         if self.icebreaker:
-            self.content.controls.append(self.card("❄️ كسر الجليد", self.icebreaker, ft.Icons.LIGHTBULB_OUTLINE))
-        if self.typing_peer_id == peer["id"]:
-            self.content.controls.append(ft.Text("يكتب الآن…", size=12, italic=True, color=ft.Colors.GREEN))
-        for message in self.store.conversation(account, peer["id"]):
-            media = self._media_descriptor(message["body"])
-            body_controls = self._media_controls(media) if media else [ft.Text(message["body"], selectable=True)]
-            self.content.controls.append(ft.Container(
-                ft.Column([
-                    *body_controls,
-                    ft.Row([
-                        ft.Text(self._message_state(message), size=10),
-                        ft.Text(self._short_time(message["created_at"]), size=10),
-                    ], spacing=6),
-                ]),
-                bgcolor=theme.PRIMARY if message["outgoing"] else theme.BLUE,
-                padding=14, border_radius=18,
-                margin=ft.margin.only(left=32 if message["outgoing"] else 0,
-                                      right=0 if message["outgoing"] else 32),
+            bubbles.append(self.card("❄️ كسر الجليد", self.icebreaker, ft.Icons.LIGHTBULB_OUTLINE))
+        if not messages and not self.icebreaker:
+            bubbles.append(ft.Container(
+                ft.Text("ابدأ المحادثة برسالة مشفرة", size=13, color=ft.Colors.GREY_500),
+                alignment=ft.alignment.center, padding=24,
             ))
-        composer = ft.TextField(label="اكتب رسالة", multiline=True, max_length=4000, expand=True,
-                                value=self.draft)
+        unread_index = len(messages) - unread if unread and unread <= len(messages) else -1
+        previous = None
+        for index, message in enumerate(messages):
+            current_date = self._date_label(message["created_at"])
+            prev_date = self._date_label(previous["created_at"]) if previous else ""
+            if current_date and current_date != prev_date:
+                bubbles.append(self._separator(current_date))
+            if index == unread_index:
+                bubbles.append(self._separator("رسائل جديدة"))
+            media = self._media_descriptor(message["body"])
+            body_controls = self._media_controls(media) if media else [
+                ft.Text(message["body"], selectable=True, color="white")
+            ]
+            next_message = messages[index + 1] if index + 1 < len(messages) else None
+            show_meta = not (next_message and self._same_group(message, next_message))
+            content = [*body_controls]
+            if show_meta:
+                content.append(self._message_meta(message))
+            outgoing = bool(message["outgoing"])
+            bubble = ft.Container(
+                ft.Column(content, spacing=4, tight=True),
+                bgcolor=None if outgoing else "#334155",
+                gradient=ft.LinearGradient(colors=[theme.PRIMARY, theme.BLUE]) if outgoing else None,
+                padding=ft.padding.symmetric(horizontal=14, vertical=10),
+                border_radius=ft.border_radius.only(
+                    top_left=20, top_right=20,
+                    bottom_left=6 if outgoing else 20,
+                    bottom_right=20 if outgoing else 6,
+                ),
+                margin=ft.margin.only(left=52 if outgoing else 0, right=0 if outgoing else 52),
+                shadow=ft.BoxShadow(blur_radius=8, color="#22000000"),
+            )
+            bubbles.append(bubble)
+            previous = message
+
+        composer = ft.TextField(
+            label="اكتب رسالة مشفرة…", multiline=True, min_lines=1, max_lines=5,
+            max_length=4000, expand=True, value=self.draft, filled=True,
+            border_radius=24,
+        )
 
         def keep_draft(_):
             self.draft = composer.value or ""
+            if account:
+                self.store.save_draft(account, peer["id"], self.draft)
             now = time.time()
             if self.draft and now - self._last_typing_sent >= 3:
                 self._last_typing_sent = now
@@ -768,9 +877,15 @@ class NanoChat:
 
         async def send(_):
             async def action():
-                self.store.queue(account, peer["id"], composer.value or "")
+                body = (composer.value or "").strip()
+                if not body:
+                    raise ValueError("اكتب رسالة أولاً")
+                self.store.queue(account, peer["id"], body)
+                if account:
+                    self.store.save_draft(account, peer["id"], "")
                 self.draft = ""
                 composer.value = ""
+                self._near_bottom = True
                 self.render()
                 await self.api.sync(self.store)
                 self.render()
@@ -781,6 +896,7 @@ class NanoChat:
                 await self.api.rpc("remove_contact", peer_id=peer["id"])
                 self.peer = None
                 self.draft = ""
+                self.report_mode = False
                 await self.refresh_data()
                 self.notice("أُزيلت الصداقة")
             await self.perform(action)
@@ -790,17 +906,24 @@ class NanoChat:
                 await self.api.rpc("block_user", peer_id=peer["id"])
                 self.peer = None
                 self.draft = ""
+                self.report_mode = False
                 await self.refresh_data()
                 self.notice("تم الحظر")
             await self.perform(action)
 
-        reason = ft.TextField(label="سبب الإبلاغ", max_length=1000)
+        reason = ft.TextField(label="سبب الإبلاغ", max_length=1000, multiline=True, min_lines=2)
 
         async def report(_):
             async def action():
                 await self.api.rpc("report_user", peer_id=peer["id"], report_reason=reason.value or "")
+                self.report_mode = False
+                self.render()
                 self.notice("تم إرسال البلاغ للمراجعة")
             await self.perform(action)
+
+        def toggle_report(_):
+            self.report_mode = not self.report_mode
+            self.render()
 
         def pick_media(_):
             picker = ft.FilePicker(on_result=lambda event: self._media_picked(event, peer))
@@ -811,18 +934,81 @@ class NanoChat:
             else:
                 self.notice("اختيار الملفات غير متاح في هذه البيئة")
 
-        self.content.controls.extend([
-            ft.Row([composer, ft.IconButton(ft.Icons.ATTACH_FILE, on_click=pick_media),
-                    ft.IconButton(ft.Icons.SEND_ROUNDED, on_click=send)]),
-            ft.Row([ft.TextButton("إزالة الصديق", on_click=unfriend),
-                    ft.TextButton("حظر هذا المستخدم", on_click=block)]),
-            reason, ft.TextButton("إرسال بلاغ", on_click=report),
-        ])
+        subtitle = "يكتب الآن…" if self.typing_peer_id == peer["id"] else "مشفرة من طرف إلى طرف"
+        header = ft.Container(
+            ft.Row([
+                ft.IconButton(ft.Icons.ARROW_BACK, on_click=self.back_chats, tooltip="العودة"),
+                self._avatar(peer["display_name"]),
+                ft.Column([
+                    ft.Text(peer["display_name"], weight=ft.FontWeight.BOLD, size=17, max_lines=1),
+                    ft.Text(subtitle, size=11,
+                            color=ft.Colors.GREEN if self.typing_peer_id == peer["id"] else ft.Colors.GREY_400),
+                ], expand=True, spacing=0),
+                ft.Icon(ft.Icons.LOCK, size=16, color=ft.Colors.GREEN),
+                ft.PopupMenuButton(
+                    icon=ft.Icons.MORE_VERT,
+                    items=[
+                        ft.PopupMenuItem(text="إبلاغ عن المستخدم", icon=ft.Icons.FLAG, on_click=toggle_report),
+                        ft.PopupMenuItem(text="إزالة الصديق", icon=ft.Icons.PERSON_REMOVE, on_click=unfriend),
+                        ft.PopupMenuItem(text="حظر المستخدم", icon=ft.Icons.BLOCK, on_click=block),
+                    ],
+                ),
+            ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=ft.padding.symmetric(horizontal=6, vertical=8),
+            bgcolor=ft.Colors.SURFACE,
+            border=ft.border.only(bottom=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
+        )
+
+        self.message_list = ft.ListView(
+            controls=bubbles, expand=True, spacing=8,
+            padding=ft.padding.symmetric(horizontal=12, vertical=12),
+            auto_scroll=self._near_bottom, on_scroll=messages_scrolled, on_scroll_interval=100,
+        )
+        self.jump_button = ft.FloatingActionButton(
+            icon=ft.Icons.KEYBOARD_DOUBLE_ARROW_DOWN, mini=True,
+            visible=not self._near_bottom, on_click=jump_latest,
+            bgcolor=theme.PRIMARY, foreground_color="white",
+        )
+        messages_area = ft.Stack([
+            self.message_list,
+            ft.Container(self.jump_button, right=16, bottom=16),
+        ], expand=True)
+
+        composer_children: list[ft.Control] = []
+        if self.report_mode:
+            composer_children.append(ft.Container(
+                ft.Column([
+                    ft.Row([
+                        ft.Text("الإبلاغ عن المستخدم", weight=ft.FontWeight.BOLD, expand=True),
+                        ft.IconButton(ft.Icons.CLOSE, on_click=toggle_report),
+                    ]),
+                    reason,
+                    ft.Row([ft.FilledButton("إرسال البلاغ", on_click=report)]),
+                ], spacing=6),
+                padding=12, bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST, border_radius=16,
+            ))
+        composer_children.append(ft.Row([
+            ft.IconButton(ft.Icons.ATTACH_FILE, on_click=pick_media, tooltip="إرفاق ملف مشفر"),
+            composer,
+            ft.IconButton(ft.Icons.SEND_ROUNDED, on_click=send, bgcolor=theme.PRIMARY,
+                          icon_color="white", tooltip="إرسال"),
+        ], vertical_alignment=ft.CrossAxisAlignment.END, spacing=4))
+        composer_panel = ft.Container(
+            ft.Column(composer_children, spacing=8, tight=True),
+            padding=ft.padding.only(left=8, right=8, top=8, bottom=8),
+            bgcolor=ft.Colors.SURFACE,
+            border=ft.border.only(top=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
+        )
+        self.content.controls.append(ft.Column([
+            header, messages_area, composer_panel,
+        ], expand=True, spacing=0))
 
     def back_chats(self, _):
         self.peer = None
         self.draft = ""
         self.typing_peer_id = ""
+        self.report_mode = False
+        self._near_bottom = True
         self.render()
 
     def show_notes(self, _):
@@ -1177,6 +1363,8 @@ class NanoChat:
         await self.refresh_data()
         self.peer = {"id": partner["id"], "nano_id": partner["nano_id"], "display_name": partner["display_name"]}
         self.draft = ""
+        self.report_mode = False
+        self._near_bottom = True
         self.icebreaker = random.choice(ICEBREAKERS)
         self.tab = 0
         self.nav.selected_index = 0

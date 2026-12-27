@@ -74,6 +74,9 @@ def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):
     app.tab = 0
     app.store.queue("alice", "bob", "مرحباً")
     app.render()
+    assert app.content.scroll is None
+    assert app.message_list is not None
+    assert app.jump_button is not None
     app.store.receive("alice", {"id": "incoming-1", "sender_id": "bob", "body": "رد",
                                 "created_at": "2026-12-27T10:00:00+00:00"})
     app.peer = None

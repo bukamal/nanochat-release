@@ -201,6 +201,11 @@ class NanoChat:
         self.story_author_id = ""
         self.story_index = 0
         self.story_stats: dict[str, dict] = {}
+        self.notification_prefs = {
+            "messages_enabled": True, "stories_enabled": True, "story_replies_enabled": True,
+            "quiet_hours_enabled": False, "quiet_start": 22, "quiet_end": 8,
+            "timezone_offset_minutes": 0,
+        }
         self.wide = (getattr(self.page, "width", 0) or 0) >= 900
         self._fly_plane: ft.Control | None = None
         self._wave_controls: list[ft.Control] = []
@@ -306,6 +311,14 @@ class NanoChat:
 
     def _on_realtime_event(self, payload: dict):
         self._sync_wakeup.set()
+
+    async def _sync_mute(self, peer_id: str, muted: bool):
+        if not self.api.user_id:
+            return
+        try:
+            await self.api.rpc("set_conversation_muted", peer_id=peer_id, muted=muted)
+        except CloudError:
+            pass
 
     def _on_push_token(self, token: str):
         self.push_token = token
@@ -869,6 +882,8 @@ class NanoChat:
         def set_flag(flag: str, value: bool):
             def handler(_):
                 self.store.set_conversation_flag(account, contact["id"], flag, value)
+                if flag == "muted" and hasattr(self.page, "run_task"):
+                    self.page.run_task(self._sync_mute, contact["id"], value)
                 self.render()
             return handler
 
@@ -2913,6 +2928,42 @@ class NanoChat:
         except Exception:
             pass
 
+    def _notification_prefs_card(self):
+        prefs = self.notification_prefs
+        switches = {
+            "messages_enabled": ft.Switch(label="إشعارات الرسائل", value=bool(prefs.get("messages_enabled", True))),
+            "stories_enabled": ft.Switch(label="إشعارات الحالات", value=bool(prefs.get("stories_enabled", True))),
+            "story_replies_enabled": ft.Switch(label="ردود الحالات", value=bool(prefs.get("story_replies_enabled", True))),
+            "quiet_hours_enabled": ft.Switch(label="ساعات الهدوء", value=bool(prefs.get("quiet_hours_enabled", False))),
+        }
+        start = ft.Dropdown(label="من الساعة", value=str(prefs.get("quiet_start", 22)),
+                            options=[ft.dropdown.Option(str(i)) for i in range(24)], expand=True)
+        end = ft.Dropdown(label="إلى الساعة", value=str(prefs.get("quiet_end", 8)),
+                          options=[ft.dropdown.Option(str(i)) for i in range(24)], expand=True)
+
+        async def save(_):
+            async def action():
+                await self.api.rpc(
+                    "update_notification_preferences",
+                    new_messages=switches["messages_enabled"].value,
+                    new_stories=switches["stories_enabled"].value,
+                    new_replies=switches["story_replies_enabled"].value,
+                    new_quiet_enabled=switches["quiet_hours_enabled"].value,
+                    new_quiet_start=int(start.value or 22),
+                    new_quiet_end=int(end.value or 8),
+                    new_timezone_offset=int(-time.timezone / 60),
+                )
+                await self.refresh_data()
+                self.notice("حُفظت إعدادات الإشعارات")
+            await self.perform(action)
+
+        return self.card(
+            "إعدادات الإشعارات", "تحكم في إشعارات FCM وساعات الهدوء.",
+            ft.Icons.NOTIFICATIONS_OUTLINED,
+            [*switches.values(), ft.Row([start, end], spacing=8),
+             ft.FilledTonalButton("حفظ إعدادات الإشعارات", on_click=save)],
+        )
+
     def _update_card(self):
         self.update_status_text = ft.Text(self.update_status, size=13, weight=ft.FontWeight.BOLD)
         self.update_detail_text = ft.Text(self.update_detail, size=11, color=ft.Colors.GREY_400)
@@ -3134,6 +3185,7 @@ class NanoChat:
                 ft.Icons.KEY, [password, ft.FilledTonalButton("حفظ كلمة المرور", on_click=save_password)],
             ),
             self._update_card(),
+            self._notification_prefs_card(),
             ft.Row([
                 ft.TextButton("تسجيل الخروج", on_click=logout),
                 ft.TextButton("إعادة عرض التعريف", on_click=self.restart_onboarding),
@@ -3239,6 +3291,15 @@ class NanoChat:
                 self.is_admin = False
             if not self.is_admin:
                 self.show_admin = False
+            try:
+                rows = await self.api.rpc("get_notification_preferences")
+                if rows:
+                    self.notification_prefs = rows[0]
+                muted_rows = await self.api.rpc("muted_peer_ids")
+                for row in muted_rows or []:
+                    self.store.set_conversation_flag(self.api.user_id, str(row["peer_id"]), "muted", True)
+            except Exception:
+                pass
             if self.push_token and self.push_token != self._push_registered_token:
                 if hasattr(self.page, "run_task"):
                     self.page.run_task(self._register_push_token, self.push_token)

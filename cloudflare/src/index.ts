@@ -222,6 +222,30 @@ async function processPushQueue(env: Env): Promise<void> {
       await markEventsProcessed(env, group);
       continue;
     }
+    const prefsResponse = await fetch(
+      `${env.SUPABASE_URL}/rest/v1/notification_preferences?select=messages_enabled,stories_enabled,story_replies_enabled,quiet_hours_enabled,quiet_start,quiet_end,timezone_offset_minutes&user_id=eq.${encodeURIComponent(latest.user_id)}`,
+      { headers: serviceHeaders(env), signal: AbortSignal.timeout(10_000) },
+    );
+    const prefs = (await prefsResponse.json() as Record<string, unknown>[])[0] ?? {};
+    const mutedResponse = await fetch(
+      `${env.SUPABASE_URL}/rest/v1/muted_conversations?select=peer_id&user_id=eq.${encodeURIComponent(latest.user_id)}`,
+      { headers: serviceHeaders(env), signal: AbortSignal.timeout(10_000) },
+    );
+    const muted = new Set((await mutedResponse.json() as { peer_id: string }[]).map((m) => m.peer_id));
+    const localHour = new Date(Date.now() + (Number(prefs.timezone_offset_minutes ?? 0) * 60_000)).getUTCHours();
+    const quietStart = Number(prefs.quiet_start ?? 22);
+    const quietEnd = Number(prefs.quiet_end ?? 8);
+    const quiet = prefs.quiet_hours_enabled === true && (quietStart < quietEnd
+      ? localHour >= quietStart && localHour < quietEnd
+      : localHour >= quietStart || localHour < quietEnd);
+    const disabled = quiet
+      || (latest.kind === "message" && (prefs.messages_enabled === false || muted.has(latest.actor_id ?? "")))
+      || (latest.kind === "story" && prefs.stories_enabled === false)
+      || (latest.kind === "story_reply" && prefs.story_replies_enabled === false);
+    if (disabled) {
+      await markEventsProcessed(env, group);
+      continue;
+    }
     if (!accessToken) {
       try {
         accessToken = await getGoogleAccessToken(env);
@@ -264,7 +288,7 @@ export default {
     }
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, cors);
-    if (url.pathname === "/health") return json({ service: "nanochat-edge", version: "0.3.32" }, 200, cors);
+    if (url.pathname === "/health") return json({ service: "nanochat-edge", version: "0.3.33" }, 200, cors);
     if (url.pathname !== "/v1/capabilities") return json({ error: "not_found" }, 404, cors);
     const token = request.headers.get("Authorization");
     if (!token?.startsWith("Bearer ")) return json({ error: "unauthorized" }, 401, cors);

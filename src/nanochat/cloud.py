@@ -1,5 +1,6 @@
 """Supabase Auth/PostgREST adapter. Sessions stay in memory, RLS stays authoritative."""
 
+import asyncio
 import time
 
 import httpx
@@ -41,6 +42,7 @@ class SupabaseAPI:
         self.crypto = None
         self._public_keys: dict[str, str] = {}
         self.last_received: list[dict] = []
+        self._refresh_lock = asyncio.Lock()
         self.http = httpx.AsyncClient(timeout=20, transport=transport)
 
     @property
@@ -54,7 +56,9 @@ class SupabaseAPI:
             if not self.user_id:
                 raise CloudError("سجّل الدخول أولاً")
             if time.time() >= self.expires_at - 60:
-                await self.refresh()
+                async with self._refresh_lock:
+                    if time.time() >= self.expires_at - 60:
+                        await self.refresh()
         headers = {"apikey": self.settings.supabase_key}
         if authenticated:
             headers["Authorization"] = "Bearer " + self.session["access_token"]

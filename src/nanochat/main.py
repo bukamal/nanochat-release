@@ -153,13 +153,6 @@ class NanoChat:
         self.search_mode = False
         self.search_query = ""
         self.media_downloading: set[str] = set()
-        self.recording = False
-        self.recorder = None
-        self.recording_path: Path | None = None
-        self.recording_started = 0.0
-        self.recording_elapsed = 0
-        self.recording_label: ft.Text | None = None
-        self._recording_token = 0
         self.chat_filter = "all"
         self.chat_search = ""
         self.story_composer_open = False
@@ -234,10 +227,10 @@ class NanoChat:
             self.content_container, self.nav,
         ], spacing=0, expand=True), expand=True))
         self.render()
-        p.run_task(self.restore_session())
+        p.run_task(self.restore_session)
         p.run_task(self.sync_loop)
         p.run_task(self.ocean_loop)
-        p.run_task(self.realtime.run())
+        p.run_task(self.realtime.run)
 
     def disconnected(self, _):
         self.connected = False
@@ -280,7 +273,7 @@ class NanoChat:
         if self.peer and self.peer.get("id") == peer_id:
             self.render()
         if hasattr(self.page, "run_task"):
-            self.page.run_task(self._expire_typing(peer_id, token))
+            self.page.run_task(self._expire_typing, peer_id, token)
 
     async def _expire_typing(self, peer_id: str, token: int):
         await asyncio.sleep(4)
@@ -306,54 +299,78 @@ class NanoChat:
     def _session_path(self):
         return data_directory() / SESSION_FILE
 
+    @staticmethod
+    def _session_payload(token: str) -> str:
+        return json.dumps({"refresh_token": token, "updated_at": time.time()})
+
+    @staticmethod
+    def _parse_session_value(value) -> tuple[str, float]:
+        if not isinstance(value, str) or not value:
+            return "", 0.0
+        try:
+            data = json.loads(value)
+            if isinstance(data, dict):
+                token = data.get("refresh_token") or ""
+                return (str(token), float(data.get("updated_at") or 0)) if token else ("", 0.0)
+        except (TypeError, ValueError):
+            pass
+        return value, 0.0
+
     def _save_session(self, session: dict):
         token = session.get("refresh_token")
         if not token:
             return
+        payload = self._session_payload(token)
         try:
             path = self._session_path()
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             temp = path.with_suffix(".tmp")
-            temp.write_text(json.dumps({"refresh_token": token}), encoding="utf-8")
+            temp.write_text(payload, encoding="utf-8")
             temp.chmod(0o600)
             temp.replace(path)
         except OSError:
             pass
         try:
-            self.store.set_secret(SESSION_FILE, token)
+            self.store.set_secret(SESSION_FILE, payload)
         except Exception:
             pass
         storage = getattr(self.page, "client_storage", None)
         if storage is not None:
             try:
-                storage.set(SESSION_FILE, token)
+                storage.set(SESSION_FILE, payload)
             except Exception:
                 pass
 
     def _load_refresh_tokens(self) -> list[str]:
-        tokens: list[str] = []
+        candidates: list[tuple[float, str]] = []
         storage = getattr(self.page, "client_storage", None)
         if storage is not None:
             try:
-                value = storage.get(SESSION_FILE)
-                if isinstance(value, str) and value:
-                    tokens.append(value)
+                token, updated = self._parse_session_value(storage.get(SESSION_FILE))
+                if token:
+                    candidates.append((updated, token))
             except Exception:
                 pass
         try:
-            value = self.store.get_secret(SESSION_FILE)
-            if value and value not in tokens:
-                tokens.append(value)
+            token, updated = self._parse_session_value(self.store.get_secret(SESSION_FILE))
+            if token:
+                candidates.append((updated, token))
         except Exception:
             pass
         try:
-            data = json.loads(self._session_path().read_text(encoding="utf-8"))
-            value = data.get("refresh_token") or ""
-            if value and value not in tokens:
-                tokens.append(value)
+            token, updated = self._parse_session_value(
+                self._session_path().read_text(encoding="utf-8")
+            )
+            if token:
+                candidates.append((updated, token))
         except (OSError, ValueError):
             pass
-        return tokens
+        if not candidates:
+            return []
+        newest = max(candidates, key=lambda item: item[0])
+        if newest[0] > 0:
+            return [newest[1]]
+        return [candidates[0][1]]
 
     def _load_refresh_token(self) -> str:
         tokens = self._load_refresh_tokens()
@@ -725,7 +742,7 @@ class NanoChat:
         self.search_query = ""
         self.render()
         if hasattr(self.page, "run_task"):
-            self.page.run_task(self._mark_read(contact["id"]))
+            self.page.run_task(self._mark_read, contact["id"])
 
     def chat_view(self):
         if self.peer:
@@ -918,95 +935,13 @@ class NanoChat:
         return f"{total // 60}:{total % 60:02d}"
 
     def _play_audio(self, path: Path):
-        if not hasattr(self.page, "overlay"):
-            self.notice("تشغيل الصوت غير متاح في هذه البيئة")
-            return
-        audio = ft.Audio(src=str(path), autoplay=True)
-        self.page.overlay.append(audio)
-        self.page.update()
-
-    async def _start_recording(self, peer: dict):
-        async def action():
-            if not self.api.user_id:
-                raise ValueError("سجّل الدخول أولاً")
-            if not hasattr(self.page, "overlay"):
-                raise ValueError("التسجيل غير متاح في هذه البيئة")
-            if getattr(self, "_audio_recorder", None) is None:
-                self._permission_handler = ft.PermissionHandler()
-                self._audio_recorder = ft.AudioRecorder(audio_encoder=ft.AudioEncoder.AACLC)
-                self.page.overlay.extend([self._permission_handler, self._audio_recorder])
-                self.page.update()
-            status = await self._permission_handler.request_permission_async(ft.PermissionType.MICROPHONE)
-            if status not in (ft.PermissionStatus.GRANTED, ft.PermissionStatus.LIMITED):
-                raise ValueError("يلزم منح إذن الميكروفون للتسجيل")
-            folder = data_directory() / "voice"
-            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-            path = folder / f"{uuid4()}.m4a"
-            started = await self._audio_recorder.start_recording_async(str(path))
-            if not started:
-                raise ValueError("تعذر بدء التسجيل")
-            self.recorder = self._audio_recorder
-            self.recording_path = path
-            self.recording = True
-            self.recording_started = time.time()
-            self.recording_elapsed = 0
-            self._recording_token += 1
-            token = self._recording_token
-            self.render()
-            if hasattr(self.page, "run_task"):
-                self.page.run_task(self._recording_timer(token))
-        await self.perform(action)
-
-    async def _stop_recording(self, peer: dict):
-        async def action():
-            if not self.recording or self.recorder is None:
+        if hasattr(self.page, "launch_url"):
+            try:
+                self.page.launch_url(path.as_uri())
                 return
-            duration_ms = max(0, int((time.time() - self.recording_started) * 1000))
-            result_path = await self.recorder.stop_recording_async()
-            candidate = Path(result_path) if result_path else self.recording_path
-            self.recording = False
-            self.recorder = None
-            self.recording_path = None
-            self.recording_label = None
-            self._recording_token += 1
-            if not candidate or not candidate.exists() or candidate.stat().st_size == 0:
-                self.render()
-                raise ValueError("التسجيل فارغ")
-            self.render()
-            await self._upload_and_send_media(
-                str(candidate), "voice.m4a", peer,
-                duration_ms=duration_ms, cleanup_source=True,
-            )
-        await self.perform(action)
-
-    async def _cancel_recording(self, _):
-        async def action():
-            if self.recorder is not None:
-                try:
-                    self.recorder.cancel_recording()
-                except Exception:
-                    pass
-            if self.recording_path is not None:
-                self.recording_path.unlink(missing_ok=True)
-            self.recording = False
-            self.recorder = None
-            self.recording_path = None
-            self.recording_label = None
-            self._recording_token += 1
-            self.render()
-        await self.perform(action)
-
-    async def _recording_timer(self, token: int):
-        while self.recording and token == self._recording_token:
-            await asyncio.sleep(1)
-            if not self.recording or token != self._recording_token:
-                break
-            self.recording_elapsed += 1
-            if self.recording_label is not None:
-                self.recording_label.value = (
-                    f"جارٍ التسجيل… {self._format_duration(self.recording_elapsed * 1000)}"
-                )
-                self.page.update()
+            except Exception:
+                pass
+        self.notice(f"الملف الصوتي محفوظ محلياً: {path.name}")
 
     def _media_controls(self, media: dict) -> list[ft.Control]:
         name = str(media.get("name") or "ملف")
@@ -1039,7 +974,7 @@ class NanoChat:
             else:
                 def download_audio(_):
                     if hasattr(self.page, "run_task"):
-                        self.page.run_task(self._download_media(media))
+                        self.page.run_task(self._download_media, media)
                     else:
                         self.notice("التنزيل غير متاح في هذه البيئة")
                 controls.append(ft.TextButton(
@@ -1066,7 +1001,7 @@ class NanoChat:
         else:
             def download(_):
                 if hasattr(self.page, "run_task"):
-                    self.page.run_task(self._download_media(media))
+                    self.page.run_task(self._download_media, media)
                 else:
                     self.notice("التنزيل غير متاح في هذه البيئة")
             controls.append(ft.TextButton(
@@ -1079,18 +1014,29 @@ class NanoChat:
         files = getattr(event, "files", None) or []
         if not files:
             return
-        selected = files[0]
-        path = getattr(selected, "path", "") or ""
-        if not path:
-            self.notice("تعذر قراءة الملف المحدد")
-            return
-        name = getattr(selected, "name", "") or Path(path).name
 
         async def action():
-            await self._upload_and_send_media(path, name, peer)
+            sent = 0
+            errors: list[str] = []
+            for selected in files:
+                path = getattr(selected, "path", "") or ""
+                name = getattr(selected, "name", "") or Path(path).name or "file"
+                if not path:
+                    errors.append(f"{name}: تعذر قراءة المسار")
+                    continue
+                try:
+                    await self._upload_and_send_media(path, name, peer)
+                except Exception as exc:
+                    errors.append(f"{name}: {exc}")
+                else:
+                    sent += 1
+            if sent:
+                self.notice(f"أُرسل {sent} ملف مشفر")
+            if errors:
+                self.notice("تعذر إرسال: " + "، ".join(errors)[:220])
 
         if hasattr(self.page, "run_task"):
-            self.page.run_task(self.perform(action))
+            self.page.run_task(self.perform, action)
         else:
             self.notice("إرسال الملفات غير متاح في هذه البيئة")
 
@@ -1356,7 +1302,7 @@ class NanoChat:
             if self.draft and now - self._last_typing_sent >= 3:
                 self._last_typing_sent = now
                 if hasattr(self.page, "run_task"):
-                    self.page.run_task(self._send_typing(peer["id"]))
+                    self.page.run_task(self._send_typing, peer["id"])
 
         composer.on_change = keep_draft
 
@@ -1418,14 +1364,21 @@ class NanoChat:
             self.report_mode = not self.report_mode
             self.render()
 
-        def pick_media(_):
+        def open_picker(file_type=ft.FilePickerFileType.ANY, title="اختر ملفات"):
             picker = ft.FilePicker(on_result=lambda event: self._media_picked(event, peer))
             if hasattr(self.page, "overlay"):
                 self.page.overlay.append(picker)
                 self.page.update()
-                picker.pick_files(dialog_title="اختر صورة أو ملفاً", allow_multiple=False)
+                picker.pick_files(dialog_title=title, allow_multiple=True, file_type=file_type)
             else:
                 self.notice("اختيار الملفات غير متاح في هذه البيئة")
+
+        def pick_media(_):
+            open_picker()
+
+        def pick_audio(_):
+            self.notice("التسجيل المباشر غير متاح في Flet 0.28.3؛ اختر ملفاً صوتياً")
+            open_picker(ft.FilePickerFileType.AUDIO, "اختر ملفاً صوتياً")
 
         subtitle = "يكتب الآن…" if self.typing_peer_id == peer["id"] else "مشفرة من طرف إلى طرف"
         header = ft.Container(
@@ -1490,29 +1443,7 @@ class NanoChat:
             )
 
         composer_children: list[ft.Control] = []
-        if self.recording:
-            self.recording_label = ft.Text(
-                f"جارٍ التسجيل… {self._format_duration(self.recording_elapsed * 1000)}",
-                expand=True, size=12,
-            )
-
-            async def stop_voice(_):
-                await self._stop_recording(peer)
-
-            async def cancel_voice(_):
-                await self._cancel_recording(_)
-
-            composer_children.append(ft.Container(
-                ft.Row([
-                    ft.Icon(ft.Icons.MIC, color=ft.Colors.RED),
-                    self.recording_label,
-                    ft.IconButton(ft.Icons.STOP, on_click=stop_voice, tooltip="إيقاف وإرسال"),
-                    ft.IconButton(ft.Icons.CLOSE, on_click=cancel_voice, tooltip="إلغاء التسجيل"),
-                ], spacing=4),
-                padding=8, bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST, border_radius=14,
-            ))
-        else:
-            self.recording_label = None
+        self.recording_label = None
         selected = next(
             (message for message in all_messages if message["id"] == self.selected_message_id), None
         )
@@ -1586,12 +1517,9 @@ class NanoChat:
                 ], spacing=6),
                 padding=12, bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST, border_radius=16,
             ))
-        async def start_voice(_):
-            await self._start_recording(peer)
-
         composer_children.append(ft.Row([
-            ft.IconButton(ft.Icons.MIC, on_click=start_voice, tooltip="تسجيل رسالة صوتية"),
-            ft.IconButton(ft.Icons.ATTACH_FILE, on_click=pick_media, tooltip="إرفاق ملف مشفر"),
+            ft.IconButton(ft.Icons.MIC, on_click=pick_audio, tooltip="إرسال ملف صوتي"),
+            ft.IconButton(ft.Icons.ATTACH_FILE, on_click=pick_media, tooltip="إرفاق ملفات مشفرة (متعدد)"),
             composer,
             ft.IconButton(ft.Icons.SEND_ROUNDED, on_click=send, bgcolor=theme.PRIMARY,
                           icon_color="white", tooltip="إرسال"),
@@ -2300,7 +2228,7 @@ class NanoChat:
         self.notice("وجدنا لك رفيق رحلة! ابدأ الحديث")
         self.render()
         if hasattr(self.page, "run_task"):
-            self.page.run_task(self._mark_read(partner["id"]))
+            self.page.run_task(self._mark_read, partner["id"])
 
     def go_account(self, _):
         self.tab = 3

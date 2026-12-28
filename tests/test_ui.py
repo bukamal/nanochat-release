@@ -17,9 +17,9 @@ class Page:
     def update(self):
         pass
 
-    def run_task(self, task):
-        if hasattr(task, "close"):
-            task.close()
+    def run_task(self, handler, *args, **kwargs):
+        if hasattr(handler, "close"):
+            handler.close()
 
 
 def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):
@@ -346,6 +346,61 @@ class Storage:
     def remove(self, key):
         self.data.pop(key, None)
         return True
+
+
+def test_session_uses_newest_timestamp_to_avoid_stale_token(tmp_path, monkeypatch):
+    import json as jsonlib
+    import time
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    page = Page()
+    page.client_storage = Storage()
+    app = NanoChat(page)
+    app._save_session({"refresh_token": "newest"})
+    page.client_storage.set("session.json", jsonlib.dumps(
+        {"refresh_token": "stale", "updated_at": time.time() - 100}
+    ))
+    assert app._load_refresh_token() == "newest"
+    app.store.close()
+
+
+def test_multiple_media_files_are_processed(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    class RunPage(Page):
+        def run_task(self, handler, *args, **kwargs):
+            if getattr(handler, "__name__", "") == "perform":
+                asyncio.run(handler(*args, **kwargs))
+            elif hasattr(handler, "close"):
+                handler.close()
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(RunPage())
+    app.finish_onboarding()
+    app.api.session = {"user": {"id": "alice"}}
+    app.peer = {"id": "bob", "nano_id": 10000001, "display_name": "Bob"}
+    sent = []
+
+    async def fake_upload(path, name, peer):
+        sent.append((name, peer["id"]))
+
+    app._upload_and_send_media = fake_upload
+    first = tmp_path / "one.png"
+    second = tmp_path / "notes.txt"
+    first.write_bytes(b"image")
+    second.write_bytes(b"text")
+    event = SimpleNamespace(files=[
+        SimpleNamespace(name=first.name, path=str(first)),
+        SimpleNamespace(name=second.name, path=str(second)),
+    ])
+    app._media_picked(event, app.peer)
+    assert sent == [("one.png", "bob"), ("notes.txt", "bob")]
+    app.store.close()
 
 
 def test_session_persists_in_client_storage_and_sqlite_fallbacks(tmp_path, monkeypatch):

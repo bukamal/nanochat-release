@@ -6,7 +6,6 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flet/flet.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import 'firebase_options.dart';
 
@@ -33,7 +32,6 @@ class NanoPushControl extends StatefulWidget {
 }
 
 class _NanoPushControlState extends State<NanoPushControl> {
-  final FlutterLocalNotificationsPlugin _local = FlutterLocalNotificationsPlugin();
   StreamSubscription<String>? _tokenSub;
   StreamSubscription<RemoteMessage>? _messageSub;
   StreamSubscription<RemoteMessage>? _openedSub;
@@ -57,50 +55,12 @@ class _NanoPushControlState extends State<NanoPushControl> {
     try {
       await Firebase.initializeApp(options: firebaseOptions);
       FirebaseMessaging.onBackgroundMessage(nanoPushBackgroundHandler);
-      const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-      await _local.initialize(
-        const InitializationSettings(android: androidInit),
-        onDidReceiveNotificationResponse: (response) {
-          if (response.payload != null && response.payload!.isNotEmpty) {
-            _emitOpened(response.payload!);
-          }
-        },
-      );
-      const channel = AndroidNotificationChannel(
-        'nanochat_messages',
-        'رسائل NanoChat',
-        description: 'إشعارات الرسائل والحالات الجديدة',
-        importance: Importance.high,
-      );
-      await _local
-          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
-          ?.createNotificationChannel(channel);
       final messaging = FirebaseMessaging.instance;
       await messaging.requestPermission(alert: true, badge: true, sound: true);
       final token = await messaging.getToken();
       if (token != null && token.isNotEmpty) _emitToken(token);
       _tokenSub = messaging.onTokenRefresh.listen(_emitToken);
-      _messageSub = FirebaseMessaging.onMessage.listen((message) async {
-        final notification = message.notification;
-        if (notification != null) {
-          final tag = message.data['tag']?.toString();
-          await _local.show(
-            notification.hashCode,
-            notification.title ?? 'NanoChat',
-            notification.body ?? 'لديك رسالة جديدة',
-            NotificationDetails(
-              android: AndroidNotificationDetails(
-                'nanochat_messages',
-                'رسائل NanoChat',
-                channelDescription: 'إشعارات الرسائل والحالات الجديدة',
-                importance: Importance.high,
-                priority: Priority.high,
-                tag: tag,
-              ),
-            ),
-            payload: jsonEncode(message.data),
-          );
-        }
+      _messageSub = FirebaseMessaging.onMessage.listen((message) {
         widget.backend.triggerControlEvent(
             widget.control.id, "message", jsonEncode(message.data));
       });

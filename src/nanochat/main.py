@@ -13,6 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import flet as ft
+import flet_webview as fwv
 
 from nanochat import __version__, backup, storage, theme, updater
 from nanochat.cloud import CloudError, SupabaseAPI
@@ -2494,7 +2495,7 @@ class NanoChat:
         )
 
     def _real_map(self, markers: list[dict], route=None, zoom: int = 2):
-        return ft.WebView(
+        return fwv.WebView(
             url=leaflet_url(markers, route, zoom=zoom),
             width=MAP_WIDTH, height=MAP_HEIGHT, enable_javascript=True, bgcolor="#0C4A6E",
         )

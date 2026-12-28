@@ -56,6 +56,13 @@ class _NanoPushControlState extends State<NanoPushControl> {
           {"name": name},
         );
       }
+      if (methodName == "secure_get_checked") {
+        final name = args["name"]?.toString() ?? "";
+        return await _updaterChannel.invokeMethod<String>(
+          "secure_get_checked",
+          {"name": name},
+        ) ?? "error:bridge";
+      }
       if (methodName == "secure_put") {
         final name = args["name"]?.toString() ?? "";
         final value = args["value"]?.toString() ?? "";

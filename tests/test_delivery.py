@@ -435,3 +435,17 @@ def test_sync_encrypts_outgoing_and_decrypts_incoming(tmp_path):
     assert messages["incoming"] == "from alice"
     assert messages[outgoing] == "reply"
     store.close()
+
+
+def test_local_store_detects_wrong_key(tmp_path):
+    from nanochat.local import database_has_encrypted_data
+
+    path = tmp_path / "wrong.db"
+    store = LocalStore(path, key_bytes=b"a" * 32)
+    store.save_bottle("alice", "b1", "رسالة مشفرة")
+    assert store.key_valid is True
+    store.close()
+    assert database_has_encrypted_data(path) is True
+    wrong = LocalStore(path, key_bytes=b"b" * 32)
+    assert wrong.key_valid is False
+    wrong.close()

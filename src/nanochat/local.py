@@ -15,6 +15,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 LOCAL_PREFIX = "enc:v1:"
 LOCAL_KEY_BYTES = 32
 LOCAL_DECRYPT_FAILED = "[تعذر فك تشفير البيانات المحلية]"
+KEY_CHECK_SETTING = "key_check"
+KEY_CHECK_VALUE = "nanochat-local-key-v1"
+ENCRYPTED_TABLES = ("messages", "notes", "bottles", "drafts", "notifications")
 
 
 class LocalStore:
@@ -78,7 +81,10 @@ class LocalStore:
             self.db.execute("ALTER TABLE messages ADD COLUMN delivered_at TEXT")
         if "read_at" not in columns:
             self.db.execute("ALTER TABLE messages ADD COLUMN read_at TEXT")
-        self._encrypt_legacy_rows()
+        self.key_valid = True
+        self._verify_key()
+        if self.key_valid:
+            self._encrypt_legacy_rows()
         self.db.execute("PRAGMA user_version=9")
 
     @staticmethod
@@ -123,6 +129,35 @@ class LocalStore:
         if "body" in item:
             item["body"] = self._decrypt(item["body"])
         return item
+
+    def _encrypted_sample(self):
+        for table in ENCRYPTED_TABLES:
+            row = self.db.execute(
+                f"SELECT body FROM {table} WHERE body LIKE ? LIMIT 1", (LOCAL_PREFIX + "%",)
+            ).fetchone()
+            if row:
+                return row["body"]
+        row = self.db.execute(
+            "SELECT value FROM app_settings WHERE value LIKE ? LIMIT 1", (LOCAL_PREFIX + "%",)
+        ).fetchone()
+        return row["value"] if row else None
+
+    def _verify_key(self) -> None:
+        row = self.db.execute(
+            "SELECT value FROM app_settings WHERE key=?", (KEY_CHECK_SETTING,)
+        ).fetchone()
+        if row:
+            self.key_valid = self._decrypt(row["value"]) == KEY_CHECK_VALUE
+            return
+        sample = self._encrypted_sample()
+        if sample is not None and self._decrypt(sample) == LOCAL_DECRYPT_FAILED:
+            self.key_valid = False
+            return
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO app_settings(key,value) VALUES (?,?)",
+                (KEY_CHECK_SETTING, self._encrypt(KEY_CHECK_VALUE)),
+            )
 
     def _encrypt_legacy_rows(self) -> None:
         with self._lock, self.db:
@@ -444,3 +479,26 @@ class LocalStore:
     def close(self) -> None:
         with self._lock:
             self.db.close()
+
+
+def database_has_encrypted_data(path: Path) -> bool:
+    if not path.exists() or path.stat().st_size == 0:
+        return False
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        db.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return True
+    try:
+        for table in ENCRYPTED_TABLES:
+            try:
+                row = db.execute(
+                    f"SELECT 1 FROM {table} WHERE body LIKE ? LIMIT 1", (LOCAL_PREFIX + "%",)
+                ).fetchone()
+            except sqlite3.Error:
+                continue
+            if row:
+                return True
+        return False
+    finally:
+        db.close()

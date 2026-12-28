@@ -18,7 +18,7 @@ from nanochat import __version__, backup, storage, theme, updater
 from nanochat.cloud import CloudError, SupabaseAPI
 from nanochat.config import Settings, data_directory
 from nanochat.crypto import Identity, generate_identity
-from nanochat.local import LocalStore
+from nanochat.local import LocalStore, database_has_encrypted_data
 from nanochat.media import MAX_MEDIA_BYTES, decrypt_media, encrypt_media
 from nanochat.push import NanoPush
 from nanochat.realtime import RealtimeClient
@@ -138,6 +138,7 @@ class NanoChat:
         self.icebreaker = ""
         self.confirm_delete = False
         self.onboarding_step = None if self.store.get_setting("onboarding_done") == "1" else 0
+        self.key_error = False
         self.login_mode = "otp"
         self.login_recovery = False
         self.login_recovery_verified = False
@@ -233,53 +234,94 @@ class NanoChat:
 
     async def _init_local_state(self):
         folder = data_directory()
-        identity_private = ""
-        local_key_b64 = ""
+        db_path = folder / "nanochat.db"
+        id_status, id_value = await self.push.secure_get_checked("identity_private")
+        key_status, key_value = await self.push.secure_get_checked("local_key")
+        file_identity = ""
+        identity_path = folder / "identity.key"
         try:
-            identity_private = await self.push.secure_get("identity_private") or ""
-            local_key_b64 = await self.push.secure_get("local_key") or ""
+            file_identity = json.loads(identity_path.read_text(encoding="utf-8"))["private"]
+        except (OSError, ValueError, KeyError):
+            pass
+        file_key = None
+        key_path = folder / "nanochat.db.key"
+        try:
+            raw = base64.b64decode(key_path.read_text(encoding="ascii").strip(), validate=True)
+            if len(raw) == 32:
+                file_key = raw
         except Exception:
             pass
-        if not identity_private:
-            path = folder / "identity.key"
+
+        candidates: list[tuple[str, bytes]] = []
+        if key_status == "ok" and key_value:
             try:
-                identity_private = json.loads(path.read_text(encoding="utf-8"))["private"]
-            except (OSError, ValueError, KeyError):
-                identity_private = ""
-        if not identity_private:
-            identity_private, _ = generate_identity()
-        local_key = None
-        if local_key_b64:
-            try:
-                raw = base64.b64decode(local_key_b64, validate=True)
+                raw = base64.b64decode(key_value, validate=True)
                 if len(raw) == 32:
-                    local_key = raw
+                    candidates.append(("keystore", raw))
             except Exception:
                 pass
-        if local_key is None:
-            key_path = folder / "nanochat.db.key"
-            try:
-                raw = base64.b64decode(key_path.read_text(encoding="ascii").strip(), validate=True)
-                if len(raw) == 32:
-                    local_key = raw
-            except Exception:
-                pass
-        if local_key is None:
-            local_key = os.urandom(32)
+        if file_key is not None:
+            candidates.append(("file", file_key))
+
+        chosen = None
+        for source, candidate in candidates:
+            trial = LocalStore(db_path, key_bytes=candidate)
+            if trial.key_valid:
+                chosen = (source, candidate, trial)
+                break
+            trial.close()
+
+        has_encrypted = database_has_encrypted_data(db_path)
+        if chosen is None:
+            if has_encrypted:
+                self.key_error = True
+                if self.store is not None:
+                    self.store.close()
+                self.store = LocalStore(db_path, key_bytes=os.urandom(32))
+                if file_identity:
+                    self.identity = Identity(identity_path, private_key=file_identity)
+                else:
+                    self.identity = Identity(identity_path)
+                self.api.crypto = self.identity
+                self.onboarding_step = None if self.store.get_setting("onboarding_done") == "1" else 0
+                self._load_fly_prefs()
+                return
+            key = os.urandom(32)
+            chosen = ("new", key, LocalStore(db_path, key_bytes=key))
+
+        source, key, trial = chosen
         if self.store is not None:
             self.store.close()
-        self.store = LocalStore(folder / "nanochat.db", key_bytes=local_key)
-        self.identity = Identity(folder / "identity.key", private_key=identity_private)
+        self.store = trial
+        self.key_error = False
+        identity_source = "keystore"
+        if id_status == "ok" and id_value:
+            identity_private = id_value
+        elif file_identity:
+            identity_source = "file"
+            identity_private = file_identity
+        else:
+            identity_source = "new"
+            identity_private, _ = generate_identity()
+        self.identity = Identity(identity_path, private_key=identity_private)
         self.api.crypto = self.identity
-        try:
-            await self.push.secure_put("identity_private", self.identity.private_key)
-            await self.push.secure_put(
-                "local_key", base64.b64encode(self.store.raw_key).decode("ascii")
-            )
-            for name in ("identity.key", "nanochat.db.key"):
-                (folder / name).unlink(missing_ok=True)
-        except Exception:
-            pass
+
+        key_b64 = base64.b64encode(self.store.raw_key).decode("ascii")
+        for name, value, status, value_ok, file_name in (
+            ("local_key", key_b64, key_status, source == "keystore", "nanochat.db.key"),
+            ("identity_private", self.identity.private_key, id_status, identity_source == "keystore", "identity.key"),
+        ):
+            if status == "error":
+                continue
+            try:
+                if not value_ok:
+                    await self.push.secure_put(name, value)
+                check_status, check_value = await self.push.secure_get_checked(name)
+                if check_status == "ok" and check_value == value:
+                    (folder / file_name).unlink(missing_ok=True)
+            except Exception:
+                pass
+
         self.onboarding_step = None if self.store.get_setting("onboarding_done") == "1" else 0
         self._load_fly_prefs()
 
@@ -2584,7 +2626,7 @@ class NanoChat:
         self._wave_controls = waves
         controls.extend(waves)
         account = self.api.user_id
-        own_bottles = self.store.bottles(account) if account else []
+        own_bottles = self.store.bottles(account) if account and not self.key_error else []
         for index, bottle in enumerate(own_bottles[:8]):
             x, y = bottle_position(bottle["id"], index)
 
@@ -2601,6 +2643,11 @@ class NanoChat:
                 self.render()
 
             controls.append(self._bottle_marker("رسالة من البحر", x, y, select_picked))
+        if self.key_error:
+            controls.append(ft.Container(ft.Text(
+                "تعذر فك تشفير البيانات المحلية. استعد نسخة احتياطية من تبويب الحساب.",
+                color=ft.Colors.AMBER_200, size=12,
+            ), padding=8))
         if not own_bottles and not self.bottle:
             controls.append(ft.Container(
                 ft.Text("ارمِ عبوة وستظهر هنا", color="#E0F2FE", size=12),

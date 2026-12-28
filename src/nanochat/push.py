@@ -23,6 +23,21 @@ class NanoPush(ft.Control):
             "secure_get", {"name": name}, wait_for_result=True, wait_timeout=15
         )
 
+    async def secure_get_checked(self, name: str):
+        try:
+            raw = await self.invoke_method_async(
+                "secure_get_checked", {"name": name}, wait_for_result=True, wait_timeout=15
+            )
+        except Exception as exc:
+            return "error", str(exc)
+        if isinstance(raw, str) and raw.startswith("ok:"):
+            return "ok", raw[3:]
+        if raw == "missing":
+            return "missing", ""
+        if isinstance(raw, str) and raw.startswith("error:"):
+            return "error", raw[6:]
+        return "error", "unexpected response"
+
     async def secure_put(self, name: str, value: str):
         return await self.invoke_method_async(
             "secure_put", {"name": name, "value": value},

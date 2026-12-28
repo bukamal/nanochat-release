@@ -40,6 +40,7 @@ class FletNanochatPushPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 result,
             )
             "secure_get" -> result.success(secureGet(call.argument<String>("name").orEmpty()))
+            "secure_get_checked" -> result.success(secureGetChecked(call.argument<String>("name").orEmpty()))
             else -> result.notImplemented()
         }
     }
@@ -78,6 +79,21 @@ class FletNanochatPushPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             result.success(true)
         } catch (error: Exception) {
             result.error("keystore", error.message, null)
+        }
+    }
+
+    private fun secureGetChecked(name: String): String {
+        if (name.isBlank()) return "error:empty name"
+        if (!prefs.contains(name)) return "missing"
+        return try {
+            val encoded = prefs.getString(name, null) ?: return "missing"
+            val raw = Base64.decode(encoded, Base64.NO_WRAP)
+            if (raw.size < 29) return "error:corrupt"
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, raw.copyOfRange(0, 12)))
+            "ok:" + String(cipher.doFinal(raw.copyOfRange(12, raw.size)), Charsets.UTF_8)
+        } catch (error: Exception) {
+            "error:" + (error.message ?: "keystore")
         }
     }
 

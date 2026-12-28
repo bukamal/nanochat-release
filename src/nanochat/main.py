@@ -2260,7 +2260,8 @@ class NanoChat:
             self._map_land(284, 150, 54, 32, "#15803D", 0.2),
             self._map_land(316, 176, 26, 18, "#166534", 0.1),
         ])
-        if departure["name"] != destination["name"]:
+        same_continent = departure["name"] == destination["name"]
+        if not same_continent:
             distance = math.hypot(end_x - start_x, end_y - start_y)
             mid_x, mid_y = (start_x + end_x) / 2, (start_y + end_y) / 2
             angle = math.atan2(end_y - start_y, end_x - start_x)
@@ -2268,11 +2269,19 @@ class NanoChat:
                 width=distance, height=2, bgcolor="#67E8F9", opacity=0.9,
                 left=mid_x - distance / 2, top=mid_y - 1, rotate=ft.Rotate(angle),
             ))
+        else:
+            controls.append(ft.Container(
+                width=42, height=42, border=ft.border.all(2, "#67E8F9"),
+                border_radius=21, left=start_x - 21, top=start_y - 21,
+            ))
         for city in FLY_CONTINENTS:
             is_departure = city["name"] == departure["name"]
             is_destination = city["name"] == destination["name"]
             color = "#FDE68A" if is_departure else ("#F472B6" if is_destination else "#E2E8F0")
-            icon = ft.Icons.HOME if is_departure else ft.Icons.LOCATION_ON
+            if is_departure and is_destination:
+                icon = ft.Icons.FLIGHT_TAKEOFF
+            else:
+                icon = ft.Icons.HOME if is_departure else ft.Icons.LOCATION_ON
 
             def choose(_, name=city["name"]):
                 self._choose_fly_destination(name)
@@ -2290,8 +2299,12 @@ class NanoChat:
                     top=max(2, city["y"] * MAP_HEIGHT + 11),
                     width=90,
                 ))
+        route_text = (
+            f"✈️ رحلة داخل {departure['name']}" if same_continent
+            else f"✈️ {departure['name']} → {destination['name']}"
+        )
         controls.append(ft.Container(
-            ft.Text(f"✈️ {departure['name']} → {destination['name']}",
+            ft.Text(route_text,
                     size=11, color="white", weight=ft.FontWeight.BOLD),
             left=10, top=10, padding=ft.padding.symmetric(horizontal=10, vertical=5),
             bgcolor="#55000000", border_radius=12,
@@ -2351,8 +2364,6 @@ class NanoChat:
             async def action():
                 self.fly_departure = _LEGACY_CONTINENTS.get(departure.value or DEFAULT_FLY_CITY,
                                                             departure.value or DEFAULT_FLY_CITY)
-                if self.fly_destination == self.fly_departure:
-                    raise ValueError("اختر وجهة مختلفة عن موقع الانطلاق")
                 self.store.set_setting("fly_departure", self.fly_departure)
                 self.store.set_setting("fly_destination", self.fly_destination)
                 self.trip_language = language.value or "العربية"
@@ -2390,14 +2401,12 @@ class NanoChat:
             ft.Row([ft.FilledButton("✈️ ابدأ الرحلة", on_click=start),
                     ft.TextButton("إلغاء الانتظار", on_click=cancel)]),
         ]
-        subtitle = "اختر قارة وجهتك ولغة التواصل؛ نطابقك مع شخص جاهز الآن."
+        subtitle = "اختر قارة وجهتك ولغة التواصل؛ يمكنك السفر داخل قارتك أيضاً، ونطابقك مع شخص جاهز الآن."
         if self.trip_waiting:
             subtitle = f"ننتظر رفيق رحلة إلى {self.fly_destination} (لغة: {self.trip_language})..."
         self.content.controls.append(self.card("✈️ Nano Fly", subtitle, ft.Icons.FLIGHT_TAKEOFF, controls))
 
     def _choose_fly_destination(self, name: str):
-        if name == self.fly_departure:
-            return
         self.fly_destination = name
         self.store.set_setting("fly_destination", name)
         self.fly_progress = 0.0

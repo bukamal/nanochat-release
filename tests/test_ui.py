@@ -157,6 +157,10 @@ def test_fly_map_and_ocean_render_and_animate(tmp_path, monkeypatch):
     assert 0 <= mid_x <= 1 and mid_y <= 1
     asyncio.run(app._animate_flight())
     assert app.fly_progress == 1.0
+    app._choose_fly_destination(app.fly_departure)
+    assert app.fly_destination == app.fly_departure
+    app.render()
+    assert app._fly_plane is not None
     x, y = bottle_position("bottle-1")
     assert 0 < x < 1 and 0 < y < 1
     assert MAP_WIDTH > 0 and MAP_HEIGHT > 0

@@ -23,7 +23,18 @@ nanochat
 
 لا توضع مفاتيح `service_role` أو `sb_secret_...` في العميل أو المستودع. مفتاح anon القديم JWT ممكن تقنياً، لكن تأكد بنفسك أنه anon وليس service_role؛ يفضل المفتاح Publishable الحديث.
 
-## 2. Cloudflare
+## 2. إشعارات FCM (Android)
+
+1. أنشئ مشروع Firebase على خطة Spark المجانية وأضف تطبيق Android باسم الحزمة `com.nano.nanochat`.
+2. نزّل `google-services.json` وفعّل **Firebase Cloud Messaging API**.
+3. من Project Settings → Service accounts ولّد مفتاح JSON لحساب الخدمة.
+4. `google-services.json` يُستخدم لتوليد إعدادات Firebase داخل امتداد Flutter، ومفتاح حساب الخدمة يُحفظ في أسرار Cloudflare فقط:
+   - `FIREBASE_PROJECT_ID`
+   - `FIREBASE_CLIENT_EMAIL`
+   - `FIREBASE_PRIVATE_KEY`
+5. انشر العامل؛ يعمل كل دقيقة على `notification_events` ويرسل FCM HTTP v1 إلى رموز الأجهزة المسجلة.
+
+## 3. Cloudflare
 
 ```bash
 cd cloudflare
@@ -42,7 +53,7 @@ npm run deploy
 
 بدون نشر العامل أو جدولة بديلة، تمنع الاستعلامات قراءة المحتوى المنتهي لكن لن يُحذف مادياً تلقائياً. العامل المجدول يحذف ملفات الوسائط المنتهية من Storage عبر `expired_media` ثم يشغّل `cleanup_expired`. يمكن جدولة `select public.cleanup_expired();` بصلاحية إدارية عبر Supabase Cron كبديل جزئي، لكنه لا يحذف ملفات Storage. راقب فشل مهمة التنظيف وحدود الخطة.
 
-## 3. Android
+## 4. Android
 
 ```bash
 pip install 'flet[cli]==0.28.3'
@@ -63,6 +74,6 @@ flet build apk
 
 إن ثبّت المستخدم سابقاً نسخة موقّعة بمفتاح debug مختلف، فيلزمه حذفها مرة واحدة ثم تثبيت النسخة الموقّعة الجديدة؛ وبعدها تعمل التحديثات فوق بعضها. إعداد متغيرات البيئة على جهاز البناء وحده لا يضمن تضمينها في APK؛ يجب إضافة مسار إعداد آمن للمفتاح العام أو ملف إعداد عام أثناء مرحلة تكامل الهاتف. لا تُضمّن أي مفتاح إداري. إشعارات الخلفية وOAuth ومخزن المفاتيح وGPS تحتاج تكاملات أصلية لاحقة.
 
-## 4. المجانية
+## 5. المجانية
 
 يمكن بدء تجربة صغيرة ضمن الخطط المجانية؛ لا تُفعّل خطة مدفوعة أو مورداً مدفوعاً تلقائياً. راجع حصص Supabase (التخزين والنقل وAuth وRealtime وسياسة الخمول) وCloudflare الحالية قبل النشر. لا حاجة إلى D1 أو Durable Objects أو R2 في هذا الإصدار لأن البيانات في Supabase والوسائط غير مفعلة. عند إضافة R2 تحقق من متطلبات البطاقة وحدود العمليات. تجنب تكرار البيانات بين خدمتين دون حاجة.

@@ -250,6 +250,13 @@ def test_reply_search_and_message_actions_render(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_nano_push_control_constructs():
+    from nanochat.push import NanoPush
+
+    push = NanoPush()
+    assert push._get_control_name() == "nano_push"
+
+
 def test_audio_recorder_extension_controls_construct():
     import flet_audio_recorder as far
     import flet_permission_handler as fph

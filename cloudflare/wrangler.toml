@@ -9,4 +9,4 @@ ALLOWED_ORIGIN = "https://YOUR_SITE.pages.dev"
 # with `wrangler secret put ...`, never in this file.
 
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["* * * * *"]

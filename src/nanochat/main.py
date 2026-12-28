@@ -20,6 +20,7 @@ from nanochat.config import Settings, data_directory
 from nanochat.crypto import Identity
 from nanochat.local import LocalStore
 from nanochat.media import MAX_MEDIA_BYTES, decrypt_media, encrypt_media
+from nanochat.push import NanoPush
 from nanochat.realtime import RealtimeClient
 
 INTERESTS = ["", "سفر", "تقنية", "رياضة", "موسيقى", "قراءة", "ألعاب", "لغات", "فن", "طبخ"]
@@ -164,6 +165,13 @@ class NanoChat:
         self.recording_elapsed = 0
         self.recording_label: ft.Text | None = None
         self._recording_token = 0
+        self.push = NanoPush(
+            on_token=self._on_push_token,
+            on_opened=self._on_push_opened,
+            on_message=self._on_push_message,
+        )
+        self.push_token = ""
+        self._push_registered_token = ""
         self.story_composer_open = False
         self.story_bg = 0
         self.story_draft = ""
@@ -228,6 +236,9 @@ class NanoChat:
             padding=22,
             border_radius=ft.border_radius.only(bottom_left=28, bottom_right=28),
         )
+        if hasattr(p, "overlay"):
+            p.overlay.append(self.push)
+            p.update()
         self.header = header
         self.content_container = ft.Container(self.content, padding=16, expand=True)
         p.add(ft.SafeArea(ft.Column([
@@ -271,6 +282,33 @@ class NanoChat:
 
     def _on_realtime_event(self, payload: dict):
         self._sync_wakeup.set()
+
+    def _on_push_token(self, token: str):
+        self.push_token = token
+        if self.api.user_id and hasattr(self.page, "run_task"):
+            self.page.run_task(self._register_push_token, token)
+
+    def _on_push_message(self, payload: dict):
+        self._sync_wakeup.set()
+
+    def _on_push_opened(self, payload: dict):
+        peer_id = str(payload.get("peer_id") or payload.get("actor_id") or "")
+        if not peer_id:
+            return
+        contact = next((c for c in self.contacts if c["id"] == peer_id), None)
+        if contact:
+            self._open_conversation(contact)
+        else:
+            self.notice("وصل إشعار لمحادثة غير محمّلة")
+
+    async def _register_push_token(self, token: str):
+        if not self.api.user_id or not token or token == self._push_registered_token:
+            return
+        try:
+            await self.api.rpc("register_device_token", new_token=token, new_platform="android")
+            self._push_registered_token = token
+        except CloudError:
+            pass
 
     def _on_typing_event(self, payload: dict):
         peer_id = str(payload.get("from") or "")
@@ -2690,6 +2728,13 @@ class NanoChat:
 
         async def logout(_):
             async def action():
+                token = self.push_token
+                if token:
+                    try:
+                        await self.api.rpc("unregister_device_token", old_token=token)
+                    except CloudError:
+                        pass
+                    self._push_registered_token = ""
                 try:
                     await self.api.sign_out()
                 finally:
@@ -2843,6 +2888,9 @@ class NanoChat:
                 self.is_admin = False
             if not self.is_admin:
                 self.show_admin = False
+            if self.push_token and self.push_token != self._push_registered_token:
+                if hasattr(self.page, "run_task"):
+                    self.page.run_task(self._register_push_token, self.push_token)
         finally:
             self.render()
         if sync_error is not None:

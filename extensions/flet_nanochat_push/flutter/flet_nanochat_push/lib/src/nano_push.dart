@@ -77,7 +77,11 @@ class _NanoPushControlState extends State<NanoPushControl> {
         if (path.isEmpty) return "false";
         if (!await _recorder.hasPermission()) return "denied";
         await _recorder.start(
-          const rec.RecordConfig(encoder: rec.AudioEncoder.aacLc),
+          const rec.RecordConfig(
+            encoder: rec.AudioEncoder.aacLc,
+            bitRate: 64000,
+            sampleRate: 44100,
+          ),
           path: path,
         );
         return "true";

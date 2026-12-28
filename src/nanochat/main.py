@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import flet as ft
 
-from nanochat import __version__, backup, theme, updater
+from nanochat import __version__, backup, storage, theme, updater
 from nanochat.cloud import CloudError, SupabaseAPI
 from nanochat.config import Settings, data_directory
 from nanochat.crypto import Identity, generate_identity
@@ -3040,6 +3040,28 @@ class NanoChat:
         except Exception:
             pass
 
+    def _storage_card(self):
+        usage = storage.cache_usage(data_directory())
+
+        async def clean(_):
+            async def action():
+                removed, freed = storage.cleanup_cache(data_directory())
+                if removed:
+                    self.notice(f"حُرّر {storage.format_size(freed)} من {removed} ملف قديم")
+                else:
+                    self.notice("لا توجد وسائط أقدم من 7 أيام")
+                self.render()
+            await self.perform(action)
+
+        return self.card(
+            "إدارة التخزين",
+            f"الوسائط المؤقتة: {storage.format_size(usage['media'])} • الصوتيات: "
+            f"{storage.format_size(usage['voice'])} • النسخ الاحتياطية: "
+            f"{storage.format_size(usage['backups'])}",
+            ft.Icons.STORAGE_OUTLINED,
+            [ft.FilledTonalButton("تنظيف الوسائط الأقدم من 7 أيام", on_click=clean)],
+        )
+
     def _backup_card(self):
         password = ft.TextField(
             label="كلمة مرور النسخة الاحتياطية", password=True,
@@ -3354,6 +3376,7 @@ class NanoChat:
             self._update_card(),
             self._notification_prefs_card(),
             self._backup_card(),
+            self._storage_card(),
             ft.Row([
                 ft.TextButton("تسجيل الخروج", on_click=logout),
                 ft.TextButton("إعادة عرض التعريف", on_click=self.restart_onboarding),

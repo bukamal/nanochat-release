@@ -1,8 +1,10 @@
 """Arabic-first responsive Flet client. No simulated users or fake delivery."""
 
 import asyncio
+import base64
 import json
 import math
+import os
 import mimetypes
 import random
 import time
@@ -15,7 +17,7 @@ import flet as ft
 from nanochat import __version__, backup, theme, updater
 from nanochat.cloud import CloudError, SupabaseAPI
 from nanochat.config import Settings, data_directory
-from nanochat.crypto import Identity
+from nanochat.crypto import Identity, generate_identity
 from nanochat.local import LocalStore
 from nanochat.media import MAX_MEDIA_BYTES, decrypt_media, encrypt_media
 from nanochat.push import NanoPush
@@ -141,15 +143,9 @@ class NanoChat:
         self.login_recovery_verified = False
         self.login_email = ""
         self.login_code_sent = False
-        self.fly_departure = self.store.get_setting("fly_departure", DEFAULT_FLY_CITY)
-        self.fly_destination = self.store.get_setting("fly_destination", DEFAULT_FLY_DESTINATION)
-        names = {item["name"] for item in FLY_CONTINENTS}
-        self.fly_departure = _LEGACY_CONTINENTS.get(self.fly_departure, self.fly_departure)
-        self.fly_destination = _LEGACY_CONTINENTS.get(self.fly_destination, self.fly_destination)
-        if self.fly_departure not in names:
-            self.fly_departure = DEFAULT_FLY_CITY
-        if self.fly_destination not in names or self.fly_destination == self.fly_departure:
-            self.fly_destination = DEFAULT_FLY_DESTINATION
+        self.fly_departure = DEFAULT_FLY_CITY
+        self.fly_destination = DEFAULT_FLY_DESTINATION
+        self._load_fly_prefs()
         self.fly_progress = 0.0
         self.ocean_selected: dict | None = None
         self.ocean_phase = 0
@@ -224,6 +220,77 @@ class NanoChat:
         self.status = ft.Text("", size=12)
         self.content = ft.Column(expand=True, scroll=ft.ScrollMode.AUTO)
 
+    def _load_fly_prefs(self):
+        self.fly_departure = self.store.get_setting("fly_departure", DEFAULT_FLY_CITY)
+        self.fly_destination = self.store.get_setting("fly_destination", DEFAULT_FLY_DESTINATION)
+        names = {item["name"] for item in FLY_CONTINENTS}
+        self.fly_departure = _LEGACY_CONTINENTS.get(self.fly_departure, self.fly_departure)
+        self.fly_destination = _LEGACY_CONTINENTS.get(self.fly_destination, self.fly_destination)
+        if self.fly_departure not in names:
+            self.fly_departure = DEFAULT_FLY_CITY
+        if self.fly_destination not in names or self.fly_destination == self.fly_departure:
+            self.fly_destination = DEFAULT_FLY_DESTINATION
+
+    async def _init_local_state(self):
+        folder = data_directory()
+        identity_private = ""
+        local_key_b64 = ""
+        try:
+            identity_private = await self.push.secure_get("identity_private") or ""
+            local_key_b64 = await self.push.secure_get("local_key") or ""
+        except Exception:
+            pass
+        if not identity_private:
+            path = folder / "identity.key"
+            try:
+                identity_private = json.loads(path.read_text(encoding="utf-8"))["private"]
+            except (OSError, ValueError, KeyError):
+                identity_private = ""
+        if not identity_private:
+            identity_private, _ = generate_identity()
+        local_key = None
+        if local_key_b64:
+            try:
+                raw = base64.b64decode(local_key_b64, validate=True)
+                if len(raw) == 32:
+                    local_key = raw
+            except Exception:
+                pass
+        if local_key is None:
+            key_path = folder / "nanochat.db.key"
+            try:
+                raw = base64.b64decode(key_path.read_text(encoding="ascii").strip(), validate=True)
+                if len(raw) == 32:
+                    local_key = raw
+            except Exception:
+                pass
+        if local_key is None:
+            local_key = os.urandom(32)
+        if self.store is not None:
+            self.store.close()
+        self.store = LocalStore(folder / "nanochat.db", key_bytes=local_key)
+        self.identity = Identity(folder / "identity.key", private_key=identity_private)
+        self.api.crypto = self.identity
+        try:
+            await self.push.secure_put("identity_private", self.identity.private_key)
+            await self.push.secure_put(
+                "local_key", base64.b64encode(self.store.raw_key).decode("ascii")
+            )
+            for name in ("identity.key", "nanochat.db.key"):
+                (folder / name).unlink(missing_ok=True)
+        except Exception:
+            pass
+        self.onboarding_step = None if self.store.get_setting("onboarding_done") == "1" else 0
+        self._load_fly_prefs()
+
+    async def _secure_startup(self):
+        await self._init_local_state()
+        self.render()
+        self.page.run_task(self.restore_session)
+        self.page.run_task(self.sync_loop)
+        self.page.run_task(self.ocean_loop)
+        self.page.run_task(self.realtime.run)
+
     def start(self):
         p = self.page
         p.title = "NanoChat | نانو شات"
@@ -279,10 +346,8 @@ class NanoChat:
             self.content_container, self.nav,
         ], spacing=0, expand=True), expand=True))
         self.render()
-        p.run_task(self.restore_session)
-        p.run_task(self.sync_loop)
-        p.run_task(self.ocean_loop)
-        p.run_task(self.realtime.run)
+        if hasattr(p, "run_task"):
+            p.run_task(self._secure_startup)
 
     def disconnected(self, _):
         self.connected = False
@@ -2984,7 +3049,11 @@ class NanoChat:
         async def create(_):
             async def action():
                 value = password.value or ""
-                blob = backup.create_backup(data_directory(), value)
+                extra = {
+                    "identity.key": json.dumps({"private": self.identity.private_key}).encode("utf-8"),
+                    "nanochat.db.key": base64.b64encode(self.store.raw_key),
+                }
+                blob = backup.create_backup(data_directory(), value, extra_files=extra)
                 folder = data_directory() / "backups"
                 folder.mkdir(parents=True, exist_ok=True, mode=0o700)
                 target = folder / f"nanochat-{datetime.now().strftime('%Y%m%d-%H%M%S')}.nanobak"
@@ -3001,7 +3070,17 @@ class NanoChat:
                 files = sorted(folder.glob("*.nanobak")) if folder.exists() else []
                 if not files:
                     raise ValueError("لا توجد نسخة احتياطية محفوظة")
-                backup.restore_backup(files[-1].read_bytes(), password.value or "", data_directory())
+                restored = backup.restore_backup(
+                    files[-1].read_bytes(), password.value or "", data_directory()
+                )
+                if "identity.key" in restored:
+                    data = json.loads((data_directory() / "identity.key").read_text(encoding="utf-8"))
+                    await self.push.secure_put("identity_private", data["private"])
+                    (data_directory() / "identity.key").unlink(missing_ok=True)
+                if "nanochat.db.key" in restored:
+                    raw_key = (data_directory() / "nanochat.db.key").read_text(encoding="ascii").strip()
+                    await self.push.secure_put("local_key", raw_key)
+                    (data_directory() / "nanochat.db.key").unlink(missing_ok=True)
                 password.value = ""
                 self.notice("استُعيدت النسخة الاحتياطية؛ أعد تشغيل التطبيق")
             await self.perform(action)

@@ -19,3 +19,20 @@ def test_encrypted_backup_roundtrip(tmp_path):
         restore_backup(blob, "wrong-password", target)
     with pytest.raises(BackupError):
         restore_backup(b"bad", "password-123", target)
+
+
+def test_injected_identity_and_local_key(tmp_path):
+    from nanochat.crypto import Identity, generate_identity
+    from nanochat.local import LocalStore
+
+    private, public = generate_identity()
+    identity = Identity(tmp_path / "identity.key", private_key=private)
+    assert identity.public_key == public
+    key = b"k" * 32
+    store = LocalStore(tmp_path / "db.sqlite", key_bytes=key)
+    assert store.raw_key == key
+    store.set_setting("x", "y")
+    reopened = LocalStore(tmp_path / "db.sqlite", key_bytes=key)
+    assert reopened.get_setting("x") == "y"
+    reopened.close()
+    store.close()

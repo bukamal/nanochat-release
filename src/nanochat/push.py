@@ -18,6 +18,17 @@ class NanoPush(ft.Control):
     def _get_control_name(self):
         return "nano_push"
 
+    async def secure_get(self, name: str):
+        return await self.invoke_method_async(
+            "secure_get", {"name": name}, wait_for_result=True, wait_timeout=15
+        )
+
+    async def secure_put(self, name: str, value: str):
+        return await self.invoke_method_async(
+            "secure_put", {"name": name, "value": value},
+            wait_for_result=True, wait_timeout=15,
+        )
+
     async def install_apk(self, path: str):
         return await self.invoke_method_async(
             "install_apk", {"path": str(path)}, wait_for_result=True, wait_timeout=120

@@ -49,6 +49,21 @@ class _NanoPushControlState extends State<NanoPushControl> {
     widget.control.onRemove.clear();
     widget.control.onRemove.add(_onRemove);
     widget.backend.subscribeMethods(widget.control.id, (methodName, args) async {
+      if (methodName == "secure_get") {
+        final name = args["name"]?.toString() ?? "";
+        return await _updaterChannel.invokeMethod<String>(
+          "secure_get",
+          {"name": name},
+        );
+      }
+      if (methodName == "secure_put") {
+        final name = args["name"]?.toString() ?? "";
+        final value = args["value"]?.toString() ?? "";
+        return await _updaterChannel.invokeMethod<bool>(
+          "secure_put",
+          {"name": name, "value": value},
+        );
+      }
       if (methodName == "install_apk") {
         final path = args["path"]?.toString() ?? "";
         final result = await _updaterChannel.invokeMethod<String>(

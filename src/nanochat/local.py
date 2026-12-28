@@ -18,9 +18,10 @@ LOCAL_DECRYPT_FAILED = "[تعذر فك تشفير البيانات المحلي�
 
 
 class LocalStore:
-    def __init__(self, path: Path, key_path: Path | None = None):
+    def __init__(self, path: Path, key_path: Path | None = None, key_bytes: bytes | None = None):
         self._lock = threading.RLock()
-        self._cipher = AESGCM(self._load_key(path, key_path))
+        self.raw_key = key_bytes if key_bytes and len(key_bytes) == LOCAL_KEY_BYTES else self._load_key(path, key_path)
+        self._cipher = AESGCM(self.raw_key)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         if str(path) != ":memory:":

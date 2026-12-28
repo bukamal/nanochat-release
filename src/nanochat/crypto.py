@@ -89,8 +89,15 @@ def decrypt_message(private_b64: str, peer_public_b64: str, envelope: str) -> st
 class Identity:
     """Device-local identity; the private key never leaves the device."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, private_key: str | None = None):
         self.path = path
+        if private_key:
+            try:
+                self.private_key = private_key
+                self.public_key = public_from_private(private_key)
+                return
+            except CryptoError:
+                pass
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             self.private_key = data["private"]

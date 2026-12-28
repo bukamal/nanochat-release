@@ -32,13 +32,16 @@ def _derive_key(password: str, salt: bytes) -> bytes:
     return kdf.derive(password.encode("utf-8"))
 
 
-def create_backup(data_dir: Path | str, password: str) -> bytes:
+def create_backup(data_dir: Path | str, password: str, extra_files: dict[str, bytes] | None = None) -> bytes:
     data_dir = Path(data_dir)
     payload = {"version": 1, "files": {}}
     for name in BACKUP_FILES:
         path = data_dir / name
         if path.is_file():
             payload["files"][name] = base64.b64encode(path.read_bytes()).decode("ascii")
+    for name, raw in (extra_files or {}).items():
+        if name in BACKUP_FILES and raw:
+            payload["files"][name] = base64.b64encode(raw).decode("ascii")
     if "nanochat.db" not in payload["files"]:
         raise BackupError("لا توجد قاعدة بيانات محلية لنسخها")
     salt = os.urandom(SALT_BYTES)

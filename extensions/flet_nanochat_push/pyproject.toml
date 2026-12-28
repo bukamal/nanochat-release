@@ -12,4 +12,12 @@ where = ["."]
 include = ["flutter*"]
 
 [tool.setuptools.package-data]
-"flutter.flet_nanochat_push" = ["pubspec.yaml", "lib/*.dart", "lib/src/*.dart"]
+"flutter.flet_nanochat_push" = [
+  "pubspec.yaml",
+  "lib/*.dart",
+  "lib/src/*.dart",
+  "android/build.gradle",
+  "android/src/main/AndroidManifest.xml",
+  "android/src/main/res/xml/*.xml",
+  "android/src/main/kotlin/com/nano/nanochat/push/*.kt",
+]

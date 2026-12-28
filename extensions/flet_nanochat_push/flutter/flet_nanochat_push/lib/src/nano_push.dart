@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flet/flet.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'firebase_options.dart';
@@ -32,6 +33,8 @@ class NanoPushControl extends StatefulWidget {
 }
 
 class _NanoPushControlState extends State<NanoPushControl> {
+  static const MethodChannel _updaterChannel =
+      MethodChannel('com.nano.nanochat/updater');
   StreamSubscription<String>? _tokenSub;
   StreamSubscription<RemoteMessage>? _messageSub;
   StreamSubscription<RemoteMessage>? _openedSub;
@@ -39,7 +42,24 @@ class _NanoPushControlState extends State<NanoPushControl> {
   @override
   void initState() {
     super.initState();
+    widget.control.onRemove.clear();
+    widget.control.onRemove.add(_onRemove);
+    widget.backend.subscribeMethods(widget.control.id, (methodName, args) async {
+      if (methodName == "install_apk") {
+        final path = args["path"]?.toString() ?? "";
+        final result = await _updaterChannel.invokeMethod<String>(
+          "install_apk",
+          {"path": path},
+        );
+        return result ?? "ok";
+      }
+      return null;
+    });
     _init();
+  }
+
+  void _onRemove() {
+    widget.backend.unsubscribeMethods(widget.control.id);
   }
 
   void _emitToken(String token) {

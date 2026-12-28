@@ -14,7 +14,7 @@ import flet as ft
 import flet_audio_recorder as far
 import flet_permission_handler as fph
 
-from nanochat import __version__, theme
+from nanochat import __version__, theme, updater
 from nanochat.cloud import CloudError, SupabaseAPI
 from nanochat.config import Settings, data_directory
 from nanochat.crypto import Identity
@@ -172,6 +172,17 @@ class NanoChat:
         )
         self.push_token = ""
         self._push_registered_token = ""
+        self.update_info = None
+        self.update_busy = False
+        self.update_status = f"الإصدار الحالي: {__version__}"
+        self.update_detail = "اضغط «فحص التحديثات» للتحقق من وجود إصدار أحدث."
+        self.update_progress = 0.0
+        self.update_downloaded: Path | None = None
+        self.update_status_text = None
+        self.update_detail_text = None
+        self.update_progress_bar = None
+        self.update_install_button = None
+        self.update_check_button = None
         self.story_composer_open = False
         self.story_bg = 0
         self.story_draft = ""
@@ -1009,8 +1020,10 @@ class NanoChat:
             folder = data_directory() / "voice"
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             path = folder / f"{uuid4()}.m4a"
-            started = self._audio_recorder.start_recording(str(path))
-            if not started:
+            started = await self._audio_recorder.invoke_method_async(
+                "start_recording", {"outputPath": str(path)}, wait_for_result=True, wait_timeout=15
+            )
+            if started != "true":
                 raise ValueError("تعذر بدء التسجيل")
             self.recorder = self._audio_recorder
             self.recording_path = path
@@ -1050,7 +1063,7 @@ class NanoChat:
         async def action():
             if self.recorder is not None:
                 try:
-                    self.recorder.cancel_recording()
+                    await self.recorder.invoke_method_async("cancel_recording")
                 except Exception:
                     pass
             if self.recording_path is not None:
@@ -2700,6 +2713,155 @@ class NanoChat:
                 title, subtitle, ft.Icons.WARNING_AMBER, [ft.Row(actions)],
             ))
 
+    def _update_progress_ui(self, done: float, total: float):
+        ratio = (done / total) if total else None
+        if self.update_progress_bar is not None:
+            self.update_progress_bar.value = ratio
+            self.update_progress_bar.visible = True
+        if self.update_detail_text is not None:
+            self.update_detail_text.value = f"جارٍ تنزيل التحديث… {done / (1024 * 1024):.1f} م.ب"
+        try:
+            self.page.update()
+        except Exception:
+            pass
+
+    def _update_card(self):
+        self.update_status_text = ft.Text(self.update_status, size=13, weight=ft.FontWeight.BOLD)
+        self.update_detail_text = ft.Text(self.update_detail, size=11, color=ft.Colors.GREY_400)
+        self.update_progress_bar = ft.ProgressBar(
+            value=self.update_progress, visible=self.update_busy or self.update_progress > 0,
+        )
+
+        async def check(_):
+            if self.update_busy:
+                return
+            self.update_busy = True
+            self.update_status = "جارٍ فحص التحديثات..."
+            self.update_detail = "نتصل بمستودع الإصدارات..."
+            if self.update_status_text is not None:
+                self.update_status_text.value = self.update_status
+            if self.update_detail_text is not None:
+                self.update_detail_text.value = self.update_detail
+            if self.update_check_button is not None:
+                self.update_check_button.disabled = True
+            self.page.update()
+            try:
+                info = await asyncio.to_thread(updater.android_release, __version__)
+                if info is None:
+                    self.update_info = None
+                    self.update_status = f"أنت على أحدث إصدار ({__version__})"
+                    self.update_detail = "لا توجد تحديثات أحدث من إصدارك الحالي."
+                else:
+                    self.update_info = info
+                    size_mb = f"{info.size / (1024 * 1024):.1f} م.ب" if info.size else ""
+                    self.update_status = f"يتوفّر تحديث جديد: {info.version}"
+                    self.update_detail = f"الإصدار الحالي {__version__} ← {info.version}" + (
+                        f" • الحجم: {size_mb}" if size_mb else ""
+                    )
+                    self.update_progress = 0.0
+                    self.update_downloaded = None
+            except Exception as exc:
+                self.update_status = "تعذّر فحص التحديثات"
+                self.update_detail = str(exc)
+            finally:
+                self.update_busy = False
+                if self.update_status_text is not None:
+                    self.update_status_text.value = self.update_status
+                if self.update_detail_text is not None:
+                    self.update_detail_text.value = self.update_detail
+                if self.update_check_button is not None:
+                    self.update_check_button.disabled = False
+                if self.update_install_button is not None:
+                    self.update_install_button.visible = self.update_info is not None
+                    self.update_install_button.disabled = False
+                if self.update_progress_bar is not None:
+                    self.update_progress_bar.visible = self.update_progress > 0 and self.update_busy
+                self.page.update()
+
+        async def install(_):
+            info = self.update_info
+            if info is None or self.update_busy:
+                return
+            self.update_busy = True
+            self.update_status = "جارٍ تنزيل التحديث..."
+            self.update_progress = 0.0
+            if self.update_status_text is not None:
+                self.update_status_text.value = self.update_status
+            if self.update_check_button is not None:
+                self.update_check_button.disabled = True
+            if self.update_install_button is not None:
+                self.update_install_button.disabled = True
+            if self.update_progress_bar is not None:
+                self.update_progress_bar.visible = True
+                self.update_progress_bar.value = 0
+            self.page.update()
+            try:
+                dest = data_directory() / "updates" / f"v{info.version}"
+                path = self.update_downloaded
+                if path is None or not path.is_file():
+                    path = await asyncio.to_thread(
+                        updater.download_update, info, dest,
+                        on_progress=self._update_progress_ui,
+                    )
+                    self.update_downloaded = path
+                self.update_status = "جارٍ التحقق من بصمة الملف..."
+                if self.update_status_text is not None:
+                    self.update_status_text.value = self.update_status
+                self.page.update()
+                valid = await asyncio.to_thread(updater.verify_android_update, path, info)
+                if not valid:
+                    self.update_downloaded = None
+                    path.unlink(missing_ok=True)
+                    raise updater.UpdaterError("فشل التحقق من بصمة ملف التحديث")
+                if not hasattr(self.push, "install_apk"):
+                    raise updater.UpdaterError("جسر تثبيت أندرويد غير متاح")
+                result = await self.push.install_apk(str(path))
+                if result == "permission_required":
+                    self.update_status = "يلزم السماح بتثبيت التحديثات"
+                    self.update_detail = (
+                        "فعّل «السماح بتثبيت التطبيقات من هذا المصدر» ثم اضغط «تنزيل وتثبيت» مجدداً؛ "
+                        "الملف محفوظ ولن يُنزّل مرة أخرى."
+                    )
+                else:
+                    self.update_status = "التحديث جاهز للتثبيت"
+                    self.update_detail = "وافق على تحديث NanoChat في شاشة أندرويد."
+            except Exception as exc:
+                self.update_status = "تعذّر تثبيت التحديث"
+                self.update_detail = str(exc)
+            finally:
+                self.update_busy = False
+                if self.update_status_text is not None:
+                    self.update_status_text.value = self.update_status
+                if self.update_detail_text is not None:
+                    self.update_detail_text.value = self.update_detail
+                if self.update_check_button is not None:
+                    self.update_check_button.disabled = False
+                if self.update_install_button is not None:
+                    self.update_install_button.disabled = False
+                    self.update_install_button.visible = self.update_info is not None
+                if self.update_progress_bar is not None:
+                    self.update_progress_bar.visible = False
+                self.page.update()
+
+        self.update_check_button = ft.FilledTonalButton(
+            "فحص التحديثات", icon=ft.Icons.SYSTEM_UPDATE_ALT, on_click=check,
+        )
+        self.update_install_button = ft.FilledButton(
+            "تنزيل وتثبيت", icon=ft.Icons.DOWNLOAD, on_click=install,
+            visible=self.update_info is not None,
+        )
+        return self.card(
+            "تحديثات التطبيق",
+            f"الإصدار الحالي: {__version__}",
+            ft.Icons.SYSTEM_UPDATE_ALT,
+            [
+                self.update_status_text,
+                self.update_detail_text,
+                self.update_progress_bar,
+                ft.Row([self.update_check_button, self.update_install_button], spacing=8),
+            ],
+        )
+
     def account_view(self):
         self.content.controls.append(ft.Image(src="logo.png", width=76, height=76, fit=ft.ImageFit.CONTAIN))
         self.content.controls.append(ft.Text(f"NanoChat {__version__}", size=24, weight=ft.FontWeight.BOLD))
@@ -2783,6 +2945,7 @@ class NanoChat:
                 "كلمة المرور", "عيّن كلمة مرور للدخول بها لاحقاً؛ يمكن استعادتها برمز البريد.",
                 ft.Icons.KEY, [password, ft.FilledTonalButton("حفظ كلمة المرور", on_click=save_password)],
             ),
+            self._update_card(),
             ft.Row([
                 ft.TextButton("تسجيل الخروج", on_click=logout),
                 ft.TextButton("إعادة عرض التعريف", on_click=self.restart_onboarding),

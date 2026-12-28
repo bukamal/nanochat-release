@@ -56,10 +56,18 @@ jobs:
             --android-signing-key-alias "${KEY_ALIAS:-nanochat}" \
             --build-number "${GITHUB_RUN_NUMBER}"
 
-      - name: Publish raw APK as release asset
+      - name: Publish versioned APK release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           APK=$(ls build/apk/*.apk | head -n 1)
-          TAG="apk-run${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" "$APK" --repo "$GITHUB_REPOSITORY" --title "NanoChat APK $TAG" --notes "Built from run $GITHUB_RUN_ID"
+          cp "$APK" build/NanoChat.apk
+          VERSION=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          TAG="v${VERSION}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/NanoChat.apk --repo "$GITHUB_REPOSITORY" --clobber
+          elif [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            gh release create "$TAG" build/NanoChat.apk --repo "$GITHUB_REPOSITORY" --title "NanoChat $TAG" --notes "Built from run $GITHUB_RUN_ID"
+          else
+            gh release create "$TAG" build/NanoChat.apk --repo "$GITHUB_REPOSITORY" --title "NanoChat $TAG" --notes "Built from run $GITHUB_RUN_ID" --target "$GITHUB_SHA"
+          fi

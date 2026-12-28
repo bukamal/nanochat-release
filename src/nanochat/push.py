@@ -18,6 +18,11 @@ class NanoPush(ft.Control):
     def _get_control_name(self):
         return "nano_push"
 
+    async def install_apk(self, path: str):
+        return await self.invoke_method_async(
+            "install_apk", {"path": str(path)}, wait_for_result=True, wait_timeout=120
+        )
+
     def _handle_token(self, event):
         token = event.data.strip() if isinstance(event.data, str) else ""
         if token and self._on_token is not None:

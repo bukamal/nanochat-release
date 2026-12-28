@@ -33,6 +33,7 @@ nanochat
    - `FIREBASE_CLIENT_EMAIL`
    - `FIREBASE_PRIVATE_KEY`
 5. انشر العامل؛ يعمل كل دقيقة على `notification_events` ويرسل FCM HTTP v1 إلى رموز الأجهزة المسجلة.
+6. تحديثات التطبيق: سير عمل البناء في `nanochat-release` ينشئ إصدار GitHub بوسم `vX.Y.Z` وملف `NanoChat.apk`. يجب أن تكون الوسوم والإصدارات على نفس مفتاح توقيع Android حتى يسمح المثبّت بالتحديث فوق النسخة المثبتة.
 
 ## 3. Cloudflare
 

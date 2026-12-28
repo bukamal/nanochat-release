@@ -210,6 +210,10 @@ class NanoChat:
         self.blocked: list[dict] = []
         self.bottle: dict | None = None
         self._bottle_loaded = False
+        self.bottle_replies: list[dict] = []
+        self._replies_bottle_id = ""
+        self.my_bottles_remote: list[dict] = []
+        self.trip_history: list[dict] = []
         self.trip_waiting = False
         self.trip_mode = "session"
         self._trip_had_session = False
@@ -2481,6 +2485,22 @@ class NanoChat:
             f"رحلاتك: {self.passport.get('trips', 0)} • أشخاص جدد: {self.passport.get('partners', 0)}",
             ft.Icons.PUBLIC,
         ))
+        if self.trip_history:
+            rows = []
+            for trip in self.trip_history[:8]:
+                code = trip.get("country_code", "")
+                rows.append(ft.Row([
+                    ft.Text(country_flag(code), size=18),
+                    ft.Column([
+                        ft.Text(trip.get("display_name") or "رفيق رحلة", size=13, weight=ft.FontWeight.BOLD),
+                        ft.Text(f"إلى {trip.get('destination') or 'وجهة غير محددة'}", size=10, color=ft.Colors.GREY_400),
+                    ], spacing=0, expand=True),
+                    ft.Text(str(trip.get("created_at", ""))[:10], size=10, color=ft.Colors.GREY_400),
+                ], spacing=8))
+            self.content.controls.append(self.card(
+                "سجل الرحلات", "آخر الرفاق الذين وصلت إليهم عبر Nano Fly.",
+                ft.Icons.HISTORY, [ft.Column(rows, spacing=8)],
+            ))
 
     def ocean_view(self):
         self._ocean_card()
@@ -2852,6 +2872,8 @@ class NanoChat:
 
         async def throw(_):
             async def action():
+                if not self.profile.get("country_code"):
+                    raise ValueError("اختر دولتك من تبويب حسابي قبل رمي العبوة")
                 body = (message.value or "").strip()
                 if not body:
                     raise ValueError("اكتب رسالة قبل رمي العبوة")
@@ -2871,6 +2893,8 @@ class NanoChat:
                 self.ocean_selected = self.bottle
                 if self.bottle:
                     self.store.set_secret("picked_bottle", json.dumps(self.bottle, ensure_ascii=False))
+                    if hasattr(self.page, "run_task"):
+                        self.page.run_task(self._load_bottle_replies, str(self.bottle["id"]))
                 else:
                     self.store.delete_setting("picked_bottle")
                 self.render()
@@ -2890,6 +2914,11 @@ class NanoChat:
         ]
         if not self.api.user_id:
             controls.append(ft.TextButton("سجّل الدخول لرمي العبوات والتقاطها", on_click=self.go_account))
+        elif not self.profile.get("country_code"):
+            controls.append(ft.Container(ft.Row([
+                ft.Text("حدّد دولتك لتظهر العبوات باسم بلدك.", size=12, expand=True),
+                ft.TextButton("تغيير الدولة", on_click=self.go_account),
+            ]), padding=8))
         self.content.controls.append(self.card(
             "🌊 Nano Ocean", "رسالة صغيرة قد تبدأ صداقة كبيرة. العبوات ليست محادثات خاصة.",
             ft.Icons.WAVES, controls,
@@ -2903,6 +2932,8 @@ class NanoChat:
                     await self.api.rpc("release_bottle", bottle_id=self.bottle["id"])
                     self.bottle = None
                     self.ocean_selected = None
+                    self.bottle_replies = []
+                    self._replies_bottle_id = ""
                     self.store.delete_setting("picked_bottle")
                     self.notice("أُعيدت العبوة إلى البحر")
                     self.render()
@@ -2916,6 +2947,24 @@ class NanoChat:
             actions = [ft.TextButton("إخفاء", on_click=hide)]
             if is_picked:
                 actions.append(ft.TextButton("أعد العبوة إلى البحر", on_click=release))
+
+            async def send_reply(_):
+                async def action():
+                    text_value = (reply_field.value or "").strip()
+                    if not text_value:
+                        raise ValueError("اكتب رداً أولاً")
+                    await self.api.rpc("reply_bottle", target_bottle=selected["id"], message_body=text_value)
+                    reply_field.value = ""
+                    await self._load_bottle_replies(str(selected["id"]), force=True)
+                    self.notice("أُرسل الرد")
+                await self.perform(action)
+
+            async def report(_):
+                async def action():
+                    await self.api.rpc("report_bottle", target_bottle=selected["id"], reason="بلاغ عن عبوة مسيئة")
+                    self.notice("تم إرسال البلاغ للمراجعة")
+                await self.perform(action)
+
             expiry = bottle_time_left(selected.get("created_at", ""))
             meta = []
             if is_picked:
@@ -2933,8 +2982,32 @@ class NanoChat:
             if expiry:
                 meta.append(f"⏳ {expiry}")
             description = selected["body"] + ("\n\n" + " • ".join(meta) if meta else "")
+            reply_field = ft.TextField(label="اكتب رداً على العبوة", multiline=True, max_length=1000)
+            reply_controls: list[ft.Control] = [ft.Row(actions, wrap=True, spacing=6)]
+            replies = self.bottle_replies if self._replies_bottle_id == str(selected["id"]) else []
+            if replies:
+                reply_controls.append(ft.Text("الردود", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_400))
+                for reply in replies:
+                    rcode = reply.get("author_country_code", "")
+                    reply_controls.append(ft.Container(
+                        ft.Column([
+                            ft.Text(f"{country_flag(rcode)} {reply.get('author_name') or 'مستخدم'}", size=11, weight=ft.FontWeight.BOLD),
+                            ft.Text(reply.get("body", ""), size=13),
+                        ], spacing=2),
+                        padding=10, border_radius=10, bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                    ))
+            if is_picked:
+                reply_controls.extend([
+                    reply_field,
+                    ft.Row([
+                        ft.FilledTonalButton("إرسال الرد", icon=ft.Icons.REPLY, on_click=send_reply),
+                        ft.TextButton("إبلاغ", icon=ft.Icons.FLAG, on_click=report),
+                    ], spacing=6),
+                ])
+            else:
+                reply_controls.append(ft.TextButton("إبلاغ", icon=ft.Icons.FLAG, on_click=report))
             self.content.controls.append(self.card(
-                title, description, ft.Icons.MAIL_OUTLINE, [ft.Row(actions)],
+                title, description, ft.Icons.MAIL_OUTLINE, reply_controls,
             ))
         account = self.api.user_id
         own = [
@@ -2943,11 +3016,25 @@ class NanoChat:
         ]
         if own:
             rows = []
+            remote = {str(row.get("id")): row for row in self.my_bottles_remote}
             for item in own[:30]:
                 remaining = bottle_time_left(item.get("created_at", ""))
+                info = remote.get(str(item["id"]), {})
+                status = info.get("status", "floating")
+                if status == "picked":
+                    ccode = (info.get("claimed_by_country_code") or "").upper()
+                    cname = info.get("claimed_by_country_name") or country_name(ccode)
+                    status_label = f"التقطها {country_flag(ccode)} {cname}".strip()
+                elif status == "returned":
+                    status_label = "أُعيدت للبحر"
+                else:
+                    status_label = "عائمة"
                 rows.append(ft.Row([
-                    ft.Text(country_flag(self.profile.get("country_code", "")) + " " + item["body"][:43] + ("…" if len(item["body"]) > 45 else ""), size=12, expand=True),
-                    ft.Text(remaining, size=10, color=ft.Colors.GREY_400),
+                    ft.Text(country_flag(self.profile.get("country_code", "")) + " " + item["body"][:38] + ("…" if len(item["body"]) > 40 else ""), size=12, expand=True),
+                    ft.Column([
+                        ft.Text(status_label, size=10, color=ft.Colors.GREY_400),
+                        ft.Text(remaining, size=10, color=ft.Colors.GREY_400),
+                    ], spacing=0),
                     ft.TextButton("عرض", on_click=lambda _, b=item: self._select_bottle(b)),
                 ], spacing=6))
             self.content.controls.append(self.card(
@@ -2957,7 +3044,25 @@ class NanoChat:
 
     def _select_bottle(self, bottle: dict):
         self.ocean_selected = bottle
+        self.bottle_replies = []
+        self._replies_bottle_id = ""
+        if hasattr(self.page, "run_task"):
+            self.page.run_task(self._load_bottle_replies, str(bottle.get("id", "")))
         self.render()
+
+    async def _load_bottle_replies(self, bottle_id: str, force: bool = False):
+        if not bottle_id:
+            return
+        if not force and self._replies_bottle_id == bottle_id:
+            return
+        try:
+            rows = await self.api.rpc("bottle_replies", target_bottle=bottle_id) or []
+        except CloudError:
+            rows = []
+        self.bottle_replies = rows
+        self._replies_bottle_id = bottle_id
+        if self.ocean_selected and str(self.ocean_selected.get("id")) == bottle_id:
+            self.render()
 
     def _load_picked_bottle(self):
         if self._bottle_loaded or self.bottle or not self.api.user_id:
@@ -3865,6 +3970,14 @@ class NanoChat:
             self.contacts = await self.api.rpc("contact_list")
             self.stories = await self.api.rpc("story_feed")
             self.blocked = await self.api.rpc("blocked_users")
+            try:
+                self.my_bottles_remote = await self.api.rpc("my_bottles") or []
+            except Exception:
+                pass
+            try:
+                self.trip_history = await self.api.rpc("trip_history") or []
+            except Exception:
+                pass
             passport = await self.api.rpc("trip_passport")
             self.passport = passport[0] if passport else {"trips": 0, "partners": 0}
             try:

@@ -3040,6 +3040,46 @@ class NanoChat:
         except Exception:
             pass
 
+    def _backup_saved(self, event):
+        path = getattr(event, "path", "") or ""
+        blob = getattr(self, "_pending_backup", None)
+        self._pending_backup = None
+        if not path or not blob:
+            return
+        try:
+            target = Path(path)
+            target.write_bytes(blob)
+            target.chmod(0o600)
+            self.notice(f"صُدّرت النسخة الاحتياطية: {target.name}")
+        except Exception as exc:
+            self.notice(f"تعذر حفظ النسخة: {exc}")
+
+    def _backup_picked(self, event, secret: str):
+        files = getattr(event, "files", None) or []
+        if not files:
+            return
+        path = getattr(files[0], "path", "") or ""
+        if not path:
+            self.notice("تعذر قراءة الملف المختار")
+            return
+
+        async def task():
+            async def action():
+                blob = Path(path).read_bytes()
+                restored = backup.restore_backup(blob, secret, data_directory())
+                if "identity.key" in restored:
+                    data = json.loads((data_directory() / "identity.key").read_text(encoding="utf-8"))
+                    await self.push.secure_put("identity_private", data["private"])
+                    (data_directory() / "identity.key").unlink(missing_ok=True)
+                if "nanochat.db.key" in restored:
+                    raw_key = (data_directory() / "nanochat.db.key").read_text(encoding="ascii").strip()
+                    await self.push.secure_put("local_key", raw_key)
+                    (data_directory() / "nanochat.db.key").unlink(missing_ok=True)
+                self.notice("استُعيدت النسخة الاحتياطية؛ أعد تشغيل التطبيق")
+            await self.perform(action)
+        if hasattr(self.page, "run_task"):
+            self.page.run_task(task)
+
     def _storage_card(self):
         usage = storage.cache_usage(data_directory())
 
@@ -3086,34 +3126,68 @@ class NanoChat:
                 self.render()
             await self.perform(action)
 
+        async def apply_backup(blob: bytes, secret: str):
+            restored = backup.restore_backup(blob, secret, data_directory())
+            if "identity.key" in restored:
+                data = json.loads((data_directory() / "identity.key").read_text(encoding="utf-8"))
+                await self.push.secure_put("identity_private", data["private"])
+                (data_directory() / "identity.key").unlink(missing_ok=True)
+            if "nanochat.db.key" in restored:
+                raw_key = (data_directory() / "nanochat.db.key").read_text(encoding="ascii").strip()
+                await self.push.secure_put("local_key", raw_key)
+                (data_directory() / "nanochat.db.key").unlink(missing_ok=True)
+
         async def restore(_):
             async def action():
                 folder = data_directory() / "backups"
                 files = sorted(folder.glob("*.nanobak")) if folder.exists() else []
                 if not files:
                     raise ValueError("لا توجد نسخة احتياطية محفوظة")
-                restored = backup.restore_backup(
-                    files[-1].read_bytes(), password.value or "", data_directory()
-                )
-                if "identity.key" in restored:
-                    data = json.loads((data_directory() / "identity.key").read_text(encoding="utf-8"))
-                    await self.push.secure_put("identity_private", data["private"])
-                    (data_directory() / "identity.key").unlink(missing_ok=True)
-                if "nanochat.db.key" in restored:
-                    raw_key = (data_directory() / "nanochat.db.key").read_text(encoding="ascii").strip()
-                    await self.push.secure_put("local_key", raw_key)
-                    (data_directory() / "nanochat.db.key").unlink(missing_ok=True)
+                await apply_backup(files[-1].read_bytes(), password.value or "")
                 password.value = ""
                 self.notice("استُعيدت النسخة الاحتياطية؛ أعد تشغيل التطبيق")
             await self.perform(action)
 
+        def export(_):
+            try:
+                extra = {
+                    "identity.key": json.dumps({"private": self.identity.private_key}).encode("utf-8"),
+                    "nanochat.db.key": base64.b64encode(self.store.raw_key),
+                }
+                self._pending_backup = backup.create_backup(data_directory(), password.value or "", extra_files=extra)
+            except Exception as exc:
+                self.notice(str(exc))
+                return
+            picker = ft.FilePicker(on_result=self._backup_saved)
+            if hasattr(self.page, "overlay"):
+                self.page.overlay.append(picker)
+                self.page.update()
+                picker.save_file(
+                    dialog_title="حفظ النسخة الاحتياطية",
+                    file_name=f"nanochat-{datetime.now().strftime('%Y%m%d-%H%M%S')}.nanobak",
+                )
+            else:
+                self.notice("حفظ الملفات غير متاح في هذه البيئة")
+
+        def import_backup(_):
+            picker = ft.FilePicker(on_result=lambda event: self._backup_picked(event, password.value or ""))
+            if hasattr(self.page, "overlay"):
+                self.page.overlay.append(picker)
+                self.page.update()
+                picker.pick_files(dialog_title="اختر نسخة احتياطية", allow_multiple=False)
+            else:
+                self.notice("اختيار الملفات غير متاح في هذه البيئة")
+
         return self.card(
             "النسخ الاحتياطي المشفر",
-            "نسخة AES-256-GCM لقاعدة البيانات ومفاتيح الجهاز، محمية بكلمة مرور.",
+            "نسخة AES-256-GCM لقاعدة البيانات ومفاتيح الجهاز، محمية بكلمة مرور. استخدم تصدير/استيراد للنقل بين هاتفين.",
             ft.Icons.BACKUP_OUTLINED,
             [password, ft.Row([
                 ft.FilledTonalButton("إنشاء نسخة", on_click=create),
                 ft.TextButton("استعادة آخر نسخة", on_click=restore),
+            ], spacing=8), ft.Row([
+                ft.TextButton("تصدير نسخة", icon=ft.Icons.SAVE_ALT, on_click=export),
+                ft.TextButton("استيراد نسخة", icon=ft.Icons.FILE_OPEN, on_click=import_backup),
             ], spacing=8)],
         )
 

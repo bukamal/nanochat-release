@@ -22,6 +22,16 @@ class Page:
             handler.close()
 
 
+def test_bottle_time_left_labels():
+    from datetime import datetime, timedelta, timezone
+    from nanochat.main import bottle_time_left
+
+    now = datetime.now(timezone.utc)
+    assert bottle_time_left((now - timedelta(days=8)).isoformat()).startswith("انتهت")
+    assert "يوم" in bottle_time_left((now - timedelta(days=1)).isoformat())
+    assert "ساعة" in bottle_time_left((now - timedelta(hours=2)).isoformat())
+
+
 def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):
     monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)

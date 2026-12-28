@@ -18,7 +18,7 @@ from nanochat import __version__, backup, storage, theme, updater
 from nanochat.cloud import CloudError, SupabaseAPI
 from nanochat.config import Settings, data_directory
 from nanochat.crypto import Identity, generate_identity
-from nanochat.local import LocalStore, database_has_encrypted_data
+from nanochat.local import LOCAL_DECRYPT_FAILED, LocalStore, database_has_encrypted_data
 from nanochat.media import MAX_MEDIA_BYTES, decrypt_media, encrypt_media
 from nanochat.push import NanoPush
 from nanochat.realtime import RealtimeClient
@@ -115,6 +115,24 @@ def bottle_position(bottle_id: str, index: int = 0) -> tuple[float, float]:
     return x, y
 
 
+def bottle_time_left(created_at: str) -> str:
+    try:
+        created = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        left = created.timestamp() + 7 * 86400 - datetime.now(timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return ""
+    if left <= 0:
+        return "انتهت صلاحيتها"
+    days = int(left // 86400)
+    hours = int((left % 86400) // 3600)
+    if days:
+        return f"متبقي {days} يوم و{hours} ساعة"
+    minutes = max(1, int(left // 60))
+    return f"متبقي {hours} ساعة و{minutes} دقيقة" if hours else f"متبقي {minutes} دقيقة"
+
+
 class NanoChat:
     def __init__(self, page: ft.Page):
         self.page = page
@@ -131,6 +149,7 @@ class NanoChat:
         self.search_results: list[dict] = []
         self.blocked: list[dict] = []
         self.bottle: dict | None = None
+        self._bottle_loaded = False
         self.trip_waiting = False
         self.trip_language = "العربية"
         self.trip_interest = ""
@@ -2626,7 +2645,10 @@ class NanoChat:
         self._wave_controls = waves
         controls.extend(waves)
         account = self.api.user_id
-        own_bottles = self.store.bottles(account) if account and not self.key_error else []
+        own_bottles = [
+            item for item in (self.store.bottles(account) if account and not self.key_error else [])
+            if item.get("body") != LOCAL_DECRYPT_FAILED
+        ]
         for index, bottle in enumerate(own_bottles[:8]):
             x, y = bottle_position(bottle["id"], index)
 
@@ -2682,6 +2704,10 @@ class NanoChat:
                 bottles = await self.api.rpc("pick_bottle")
                 self.bottle = bottles[0] if bottles else None
                 self.ocean_selected = self.bottle
+                if self.bottle:
+                    self.store.set_secret("picked_bottle", json.dumps(self.bottle, ensure_ascii=False))
+                else:
+                    self.store.delete_setting("picked_bottle")
                 self.render()
                 if not bottles:
                     self.notice("البحر هادئ الآن؛ لا توجد عبوات متاحة")
@@ -2710,6 +2736,7 @@ class NanoChat:
                     await self.api.rpc("release_bottle", bottle_id=self.bottle["id"])
                     self.bottle = None
                     self.ocean_selected = None
+                    self.store.delete_setting("picked_bottle")
                     self.notice("أُعيدت العبوة إلى البحر")
                     self.render()
                 await self.perform(action)
@@ -2722,9 +2749,45 @@ class NanoChat:
             actions = [ft.TextButton("إخفاء", on_click=hide)]
             if is_picked:
                 actions.append(ft.TextButton("أعد العبوة إلى البحر", on_click=release))
+            expiry = bottle_time_left(selected.get("created_at", ""))
+            description = selected["body"] + (f"\n\n⏳ {expiry}" if expiry else "")
             self.content.controls.append(self.card(
-                title, selected["body"], ft.Icons.MAIL_OUTLINE, [ft.Row(actions)],
+                title, description, ft.Icons.MAIL_OUTLINE, [ft.Row(actions)],
             ))
+        account = self.api.user_id
+        own = [
+            item for item in (self.store.bottles(account) if account and not self.key_error else [])
+            if item.get("body") != LOCAL_DECRYPT_FAILED
+        ]
+        if own:
+            rows = []
+            for item in own[:30]:
+                remaining = bottle_time_left(item.get("created_at", ""))
+                rows.append(ft.Row([
+                    ft.Text(item["body"][:45] + ("…" if len(item["body"]) > 45 else ""), size=12, expand=True),
+                    ft.Text(remaining, size=10, color=ft.Colors.GREY_400),
+                    ft.TextButton("عرض", on_click=lambda _, b=item: self._select_bottle(b)),
+                ], spacing=6))
+            self.content.controls.append(self.card(
+                "عبواتك العائمة", f"{len(own)} عبوة نشطة خلال آخر 7 أيام.",
+                ft.Icons.INVENTORY_2_OUTLINED, [ft.Column(rows, spacing=4)],
+            ))
+
+    def _select_bottle(self, bottle: dict):
+        self.ocean_selected = bottle
+        self.render()
+
+    def _load_picked_bottle(self):
+        if self._bottle_loaded or self.bottle or not self.api.user_id:
+            return
+        self._bottle_loaded = True
+        try:
+            raw = self.store.get_secret("picked_bottle")
+            item = json.loads(raw) if raw else None
+            if isinstance(item, dict) and item.get("id") and item.get("body"):
+                self.bottle = item
+        except (ValueError, TypeError):
+            pass
 
     async def ocean_loop(self):
         while True:
@@ -3452,6 +3515,7 @@ class NanoChat:
                     self._forget_session()
                     self.profile, self.contacts, self.stories, self.search_results = {}, [], [], []
                     self.blocked, self.bottle, self.peer = [], None, None
+                    self._bottle_loaded = False
                     self.passport = {"trips": 0, "partners": 0}
                     self.icebreaker, self.confirm_delete = "", False
                     self.trip_waiting = False
@@ -3581,6 +3645,7 @@ class NanoChat:
             self.busy = False
 
     async def refresh_data(self):
+        self._load_picked_bottle()
         sync_error = None
         try:
             await self.api.sync(self.store)

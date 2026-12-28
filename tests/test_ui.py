@@ -269,6 +269,19 @@ def test_push_control_has_recording_methods():
     assert hasattr(push, "stop_audio")
 
 
+def test_voice_media_cache_detection(tmp_path, monkeypatch):
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(Page())
+    media = {"id": "v2", "name": "voice.m4a", "mime": "audio/mp4", "size": 10, "duration_ms": 5000}
+    target = app._media_cache_path(media)
+    target.write_bytes(b"audio")
+    assert app._cached_media_path(media) == target
+    assert app.media_files["v2"] == target
+    app.store.close()
+
+
 def test_voice_media_controls_and_duration(tmp_path, monkeypatch):
     monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)

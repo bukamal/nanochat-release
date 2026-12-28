@@ -991,6 +991,17 @@ class NanoChat:
             return ""
         return f"{total // 60}:{total % 60:02d}"
 
+    def _cached_media_path(self, media: dict) -> Path | None:
+        media_id = str(media["id"])
+        cached = self.media_files.get(media_id)
+        if cached and cached.exists():
+            return cached
+        candidate = self._media_cache_path(media)
+        if candidate.exists():
+            self.media_files[media_id] = candidate
+            return candidate
+        return None
+
     async def _play_audio(self, media_id: str, path: Path):
         try:
             result = await self.push.play_audio(str(path))
@@ -1094,7 +1105,7 @@ class NanoChat:
         except (TypeError, ValueError):
             size = 0
         mime = str(media.get("mime") or "")
-        cached = self.media_files.get(str(media["id"]))
+        cached = self._cached_media_path(media)
         if mime.startswith("audio/"):
             duration = self._format_duration(media.get("duration_ms"))
             audio_label = f"رسالة صوتية • {duration}" if duration else "رسالة صوتية"

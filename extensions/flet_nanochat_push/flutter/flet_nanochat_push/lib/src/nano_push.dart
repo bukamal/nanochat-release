@@ -59,10 +59,11 @@ class _NanoPushControlState extends State<NanoPushControl> {
       if (methodName == "secure_put") {
         final name = args["name"]?.toString() ?? "";
         final value = args["value"]?.toString() ?? "";
-        return await _updaterChannel.invokeMethod<bool>(
+        final ok = await _updaterChannel.invokeMethod<bool>(
           "secure_put",
           {"name": name, "value": value},
         );
+        return ok == true ? "ok" : "error";
       }
       if (methodName == "install_apk") {
         final path = args["path"]?.toString() ?? "";

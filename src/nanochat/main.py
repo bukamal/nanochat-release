@@ -17,6 +17,7 @@ import flet as ft
 from nanochat import __version__, backup, storage, theme, updater
 from nanochat.cloud import CloudError, SupabaseAPI
 from nanochat.config import Settings, data_directory
+from nanochat.countries import country_flag, country_label, country_name, country_options
 from nanochat.crypto import Identity, generate_identity
 from nanochat.local import LOCAL_DECRYPT_FAILED, LocalStore, database_has_encrypted_data
 from nanochat.media import MAX_MEDIA_BYTES, decrypt_media, encrypt_media
@@ -115,6 +116,64 @@ def bottle_position(bottle_id: str, index: int = 0) -> tuple[float, float]:
     return x, y
 
 
+COUNTRY_COORDS = {
+    "SA": (24.0, 45.0), "AE": (24.0, 54.0), "EG": (27.0, 30.0), "KW": (29.3, 47.9),
+    "QA": (25.3, 51.2), "BH": (26.0, 50.5), "OM": (21.0, 57.0), "YE": (15.5, 48.0),
+    "JO": (31.0, 36.0), "LB": (33.9, 35.5), "SY": (35.0, 38.0), "IQ": (33.0, 44.0),
+    "PS": (31.9, 35.2), "MA": (31.8, -7.1), "DZ": (28.0, 3.0), "TN": (34.0, 9.5),
+    "LY": (27.0, 17.0), "SD": (15.0, 30.0), "MR": (20.0, -12.0), "SO": (5.0, 46.0),
+    "TR": (39.0, 35.0), "IR": (32.0, 53.0), "PK": (30.0, 69.0), "IN": (21.0, 78.0),
+    "ID": (-2.0, 118.0), "MY": (4.0, 102.0), "CN": (35.0, 105.0), "JP": (36.0, 138.0),
+    "KR": (36.5, 127.5), "TH": (15.0, 101.0), "VN": (16.0, 106.0), "SG": (1.35, 103.8),
+    "RU": (61.5, 100.0), "UA": (49.0, 31.0), "DE": (51.0, 10.5), "FR": (46.5, 2.5),
+    "GB": (54.0, -2.0), "IT": (42.8, 12.5), "ES": (40.0, -3.7), "PT": (39.5, -8.0),
+    "NL": (52.2, 5.3), "BE": (50.8, 4.5), "CH": (46.8, 8.2), "AT": (47.5, 14.5),
+    "SE": (62.0, 15.0), "NO": (61.0, 9.0), "DK": (56.0, 10.0), "FI": (64.0, 26.0),
+    "PL": (52.0, 19.0), "RO": (45.9, 25.0), "GR": (39.0, 22.0), "US": (39.0, -98.0),
+    "CA": (56.0, -106.0), "MX": (23.0, -102.0), "BR": (-10.0, -53.0), "AR": (-34.0, -64.0),
+    "CL": (-33.0, -71.0), "CO": (4.0, -73.0), "PE": (-10.0, -76.0), "AU": (-25.0, 134.0),
+    "NZ": (-41.0, 174.0), "ZA": (-29.0, 25.0), "NG": (9.0, 8.0), "KE": (0.0, 37.0),
+    "ET": (9.0, 40.0), "GH": (7.9, -1.0), "TZ": (-6.0, 35.0), "SN": (14.5, -14.5),
+}
+CONTINENT_COORDS = {
+    "أفريقيا": (5.0, 20.0), "أوروبا": (50.0, 15.0), "آسيا": (35.0, 90.0),
+    "أمريكا الشمالية": (40.0, -100.0), "أمريكا الجنوبية": (-15.0, -60.0),
+    "أوقيانوسيا": (-25.0, 140.0),
+}
+
+
+def leaflet_url(markers: list[dict], route: list[tuple[float, float]] | None = None,
+                center: tuple[float, float] | None = None, zoom: int = 2) -> str:
+    points = route or [(float(m.get("lat", 20)), float(m.get("lon", 0))) for m in markers]
+    if center is None:
+        if points:
+            center = (sum(p[0] for p in points) / len(points),
+                      sum(p[1] for p in points) / len(points))
+        else:
+            center = (20.0, 0.0)
+    marker_js = "\n".join(
+        f"L.circleMarker([{float(m.get('lat', 20))},{float(m.get('lon', 0))}],"
+        f"{{radius:9,color:'{m.get('color', '#F59E0B')}',fillColor:'{m.get('color', '#F59E0B')}',"
+        f"fillOpacity:0.95,weight:2}}).addTo(map).bindPopup({json.dumps(str(m.get('label', '')), ensure_ascii=False)})"
+        for m in markers
+    )
+    route_js = ""
+    if route and len(route) > 1:
+        coords = ",".join(f"[{lat},{lon}]" for lat, lon in route)
+        route_js = f"L.polyline([{coords}],{{color:'#FBBF24',weight:3,dashArray:'8 8'}}).addTo(map);"
+    html = f"""<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>
+<link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'>
+<script src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'></script>
+<style>html,body,#m{{margin:0;height:100%;background:#0C4A6E}} .leaflet-control-attribution{{font-size:9px}}</style>
+</head><body><div id='m'></div><script>
+const map=L.map('m',{{zoomControl:true,attributionControl:true}}).setView([{center[0]},{center[1]}],{zoom});
+L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png',{{maxZoom:18,attribution:'© OpenStreetMap'}}).addTo(map);
+{marker_js}
+{route_js}
+</script></body></html>"""
+    return "data:text/html;base64," + base64.b64encode(html.encode("utf-8")).decode("ascii")
+
+
 def bottle_time_left(created_at: str) -> str:
     try:
         created = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
@@ -151,6 +210,8 @@ class NanoChat:
         self.bottle: dict | None = None
         self._bottle_loaded = False
         self.trip_waiting = False
+        self.trip_mode = "session"
+        self._trip_had_session = False
         self.trip_language = "العربية"
         self.trip_interest = ""
         self.passport = {"trips": 0, "partners": 0}
@@ -369,7 +430,8 @@ class NanoChat:
             destinations=[
                 ft.NavigationBarDestination(icon=ft.Icons.CHAT_BUBBLE_OUTLINE, label="المحادثات"),
                 ft.NavigationBarDestination(icon=ft.Icons.AUTO_AWESOME, label="الحالات"),
-                ft.NavigationBarDestination(icon=ft.Icons.PUBLIC, label="اكتشف"),
+                ft.NavigationBarDestination(icon=ft.Icons.FLIGHT_TAKEOFF, label="Fly"),
+                ft.NavigationBarDestination(icon=ft.Icons.WAVES, label="Ocean"),
                 ft.NavigationBarDestination(icon=ft.Icons.PERSON_OUTLINE, label="حسابي"),
             ],
         )
@@ -700,10 +762,12 @@ class NanoChat:
         elif self.tab == 1:
             self.story_view()
         elif self.tab == 2:
-            self.explore_view()
+            self.fly_view()
+        elif self.tab == 3:
+            self.ocean_view()
         else:
             self.account_view()
-        if self.onboarding_step is not None or self.tab != 2:
+        if self.onboarding_step is not None or self.tab != 3:
             self._wave_controls = []
         if self.onboarding_step is not None or self.tab != 2:
             self._fly_plane = None
@@ -810,9 +874,9 @@ class NanoChat:
         self.store.set_setting("onboarding_done", "1")
         self.onboarding_step = None
         if not self.api.user_id:
-            self.tab = 3
+            self.tab = 4
             if hasattr(self, "nav"):
-                self.nav.selected_index = 3
+                self.nav.selected_index = 4
         self.render()
 
     def restart_onboarding(self, _):
@@ -1776,7 +1840,11 @@ class NanoChat:
                 ft.IconButton(ft.Icons.ARROW_BACK, on_click=self.back_chats, tooltip="العودة"),
                 self._avatar(peer["display_name"]),
                 ft.Column([
-                    ft.Text(peer["display_name"], weight=ft.FontWeight.BOLD, size=17, max_lines=1),
+                    ft.Text(
+                        (country_flag(peer.get("country_code", "")) + " " if peer.get("country_code") else "")
+                        + peer["display_name"],
+                        weight=ft.FontWeight.BOLD, size=17, max_lines=1,
+                    ),
                     ft.Text(subtitle, size=11,
                             color=ft.Colors.GREEN if self.typing_peer_id == peer["id"] else ft.Colors.GREY_400),
                 ], expand=True, spacing=0),
@@ -2405,16 +2473,16 @@ class NanoChat:
         self.story_bg = value
         self.render()
 
-    def explore_view(self):
+    def fly_view(self):
         self._fly_card()
+        self.content.controls.append(self.card(
+            "🛂 جواز سفرك",
+            f"رحلاتك: {self.passport.get('trips', 0)} • أشخاص جدد: {self.passport.get('partners', 0)}",
+            ft.Icons.PUBLIC,
+        ))
+
+    def ocean_view(self):
         self._ocean_card()
-        self.content.controls.extend([
-            self.card("📍 قريبون منك", "موقع تقريبي واختياري بوقت ظهور محدود — قيد التطوير.", ft.Icons.NEAR_ME),
-            self.card("🛂 جواز سفرك",
-                      f"رحلاتك: {self.passport.get('trips', 0)} • أشخاص جدد: {self.passport.get('partners', 0)}",
-                      ft.Icons.PUBLIC),
-            self.card("🎙️ مكالمات وغرف", "دمج WebRTC وإشعارات الهاتف ضمن خارطة الطريق.", ft.Icons.CALL_OUTLINED),
-        ])
 
     @staticmethod
     def _map_land(left, top, width, height, color, angle=0):
@@ -2424,6 +2492,47 @@ class NanoChat:
             rotate=ft.Rotate(angle) if angle else None,
             shadow=ft.BoxShadow(blur_radius=12, color="#44000000"),
         )
+
+    def _real_map(self, markers: list[dict], route=None, zoom: int = 2):
+        return ft.WebView(
+            url=leaflet_url(markers, route, zoom=zoom),
+            width=MAP_WIDTH, height=MAP_HEIGHT, enable_javascript=True, bgcolor="#0C4A6E",
+        )
+
+    def _fly_real_map(self):
+        code = (self.profile.get("country_code") or "").upper()
+        start = COUNTRY_COORDS.get(code, (20.0, 0.0))
+        dest = CONTINENT_COORDS.get(self.fly_destination, (20.0, 0.0))
+        markers = [
+            {"lat": start[0], "lon": start[1], "label": f"الانطلاق: {self._country_label()}", "color": "#22C55E"},
+            {"lat": dest[0], "lon": dest[1], "label": f"الوجهة: {self.fly_destination}", "color": "#F59E0B"},
+        ]
+        return self._real_map(markers, route=[start, dest])
+
+    def _ocean_real_map(self):
+        markers = []
+        code = (self.profile.get("country_code") or "").upper()
+        base = COUNTRY_COORDS.get(code, (20.0, 0.0))
+        account = self.api.user_id
+        if account and not self.key_error:
+            for index, item in enumerate(self.store.bottles(account)[:8]):
+                if item.get("body") == LOCAL_DECRYPT_FAILED:
+                    continue
+                markers.append({
+                    "lat": base[0] + (index % 3 - 1) * 2.0,
+                    "lon": base[1] + (index % 4 - 1.5) * 3.0,
+                    "label": "عبوتك: " + item.get("body", "")[:40], "color": "#F59E0B",
+                })
+        if self.bottle:
+            bcode = (self.bottle.get("author_country_code") or self.bottle.get("origin_country_code") or "").upper()
+            pos = COUNTRY_COORDS.get(bcode, (base[0] + 5, base[1] + 5))
+            markers.append({
+                "lat": pos[0], "lon": pos[1],
+                "label": "رسالة من البحر: " + self.bottle.get("body", "")[:40], "color": "#38BDF8",
+            })
+        if not markers:
+            markers = [{"lat": base[0], "lon": base[1], "label": "بحرك الهادئ", "color": "#38BDF8"}]
+        return self._real_map(markers, zoom=3)
 
     def _fly_map(self):
         departure = city_by_name(self.fly_departure)
@@ -2524,9 +2633,17 @@ class NanoChat:
                                      alignment=ft.MainAxisAlignment.CENTER)],
             ))
             return
-        departure = ft.Dropdown(
-            label="موقعك التقريبي (قارة)", value=self.fly_departure,
-            options=[ft.dropdown.Option(item["name"]) for item in FLY_CONTINENTS], expand=True,
+        country_code = (self.profile.get("country_code") or "").upper()
+        departure = ft.Container(
+            ft.Row([
+                ft.Text(country_flag(country_code), size=26),
+                ft.Column([
+                    ft.Text("نقطة الانطلاق", size=11, color=ft.Colors.GREY_400),
+                    ft.Text(self._country_label(), size=15, weight=ft.FontWeight.BOLD),
+                ], spacing=0, expand=True),
+                ft.TextButton("تغيير الدولة", on_click=self.go_account),
+            ], spacing=8),
+            padding=12, border_radius=14, bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
         )
         language = ft.Dropdown(
             label="لغة التواصل", value=self.trip_language if self.trip_language in LANGUAGES else LANGUAGES[0],
@@ -2556,24 +2673,28 @@ class NanoChat:
                 self.store.set_setting("fly_destination", self.fly_destination)
                 self.trip_language = language.value or "العربية"
                 self.trip_interest = interest.value or ""
+                if not country_code:
+                    self.notice("اختر دولتك من تبويب حسابي أولاً")
+                    self.tab = 4
+                    self.nav.selected_index = 4
+                    self.render()
+                    return
                 self.trip_waiting = False
+                self._trip_had_session = False
                 self.fly_progress = 0.0
                 self.render()
                 await self._animate_flight()
-                partners = await self.api.rpc("find_trip", trip_language=self.trip_language,
-                                              trip_interest=self.trip_interest)
-                if partners:
-                    await self._trip_found(partners[0])
-                else:
-                    self.trip_waiting = True
-                    self.notice("ننتظر رفيق رحلة مناسباً...")
-                    self.render()
+                await self._trip_begin()
             await self.perform(action)
 
         async def cancel(_):
             async def action():
-                await self.api.rpc("cancel_trip")
+                try:
+                    await self.api.rpc("trip_cancel")
+                except CloudError:
+                    await self.api.rpc("cancel_trip")
                 self.trip_waiting = False
+                self._trip_had_session = False
                 self.notice("أُلغيت الرحلة")
                 self.render()
             await self.perform(action)
@@ -2583,16 +2704,59 @@ class NanoChat:
             ft.Text("اختر قارة الوجهة", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_400),
             destination_chips,
             ft.Row([language, interest], spacing=10),
+            ft.Text("خريطة حقيقية تفاعلية", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_400),
+            self._fly_real_map(),
+            ft.Text("المسار المتحرك", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_400),
             map_control,
-            ft.Text(f"من {self.fly_departure} إلى {self.fly_destination} • لغة التواصل: {self.trip_language} • موقعك تقريبي يدوي بدون GPS",
+            ft.Text(f"من {self._country_label()} إلى {self.fly_destination} • لغة التواصل: {self.trip_language} • الدولة فقط دون موقع دقيق",
                     size=11),
             ft.Row([ft.FilledButton("✈️ ابدأ الرحلة", on_click=start),
                     ft.TextButton("إلغاء الانتظار", on_click=cancel)]),
         ]
-        subtitle = "اختر قارة وجهتك ولغة التواصل؛ يمكنك السفر داخل قارتك أيضاً، ونطابقك مع شخص جاهز الآن."
-        if self.trip_waiting:
+        subtitle = "اختر وجهتك ولغة التواصل؛ المطابقة ثنائية فورية وتُظهر دولة الطرف الآخر."
+        if not country_code:
+            subtitle = "حدّد دولتك من تبويب حسابي لتظهر لرفيق الرحلة وتُستخدم كنقطة انطلاق."
+        elif self.trip_waiting:
             subtitle = f"ننتظر رفيق رحلة إلى {self.fly_destination} (لغة: {self.trip_language})..."
         self.content.controls.append(self.card("✈️ Nano Fly", subtitle, ft.Icons.FLIGHT_TAKEOFF, controls))
+
+    async def _trip_begin(self):
+        try:
+            rows = await self.api.rpc(
+                "trip_start", trip_language=self.trip_language,
+                trip_interest=self.trip_interest, trip_destination=self.fly_destination,
+            )
+            self.trip_mode = "session"
+        except CloudError:
+            self.trip_mode = "legacy"
+            rows = await self.api.rpc(
+                "find_trip", trip_language=self.trip_language,
+                trip_interest=self.trip_interest,
+            )
+        if rows:
+            await self._trip_found(rows[0])
+        else:
+            self.trip_waiting = True
+            self.notice("ننتظر رفيق رحلة مناسباً...")
+            self.render()
+
+    async def _trip_poll(self):
+        if not self.trip_waiting:
+            return
+        if self.trip_mode == "session":
+            rows = await self.api.rpc("trip_status")
+            if rows:
+                await self._trip_found(rows[0])
+            elif self._trip_had_session:
+                self._trip_had_session = False
+                await self._trip_begin()
+        else:
+            rows = await self.api.rpc(
+                "find_trip", trip_language=self.trip_language,
+                trip_interest=self.trip_interest,
+            )
+            if rows:
+                await self._trip_found(rows[0])
 
     def _choose_fly_destination(self, name: str):
         self.fly_destination = name
@@ -2714,6 +2878,8 @@ class NanoChat:
             await self.perform(action)
 
         controls = [
+            ft.Text("خريطة المحيط التفاعلية", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_400),
+            self._ocean_real_map(),
             self._ocean_sea(),
             ft.Text("اضغط على أي عبوة عائمة لقراءتها. الموجات تتحرك، والعبوات تخصك أو وصلت إليك.",
                     size=11),
@@ -2750,7 +2916,22 @@ class NanoChat:
             if is_picked:
                 actions.append(ft.TextButton("أعد العبوة إلى البحر", on_click=release))
             expiry = bottle_time_left(selected.get("created_at", ""))
-            description = selected["body"] + (f"\n\n⏳ {expiry}" if expiry else "")
+            meta = []
+            if is_picked:
+                author = selected.get("author_name") or "مجهول"
+                code = (selected.get("author_country_code") or selected.get("origin_country_code") or "").upper()
+                cname = selected.get("author_country_name") or selected.get("origin_country_name") or country_name(code)
+                meta.append(f"المرسل: {author}")
+                if cname:
+                    meta.append(f"من {country_flag(code)} {cname}")
+            else:
+                code = (self.profile.get("country_code") or "").upper()
+                cname = self.profile.get("country_name") or country_name(code)
+                if cname:
+                    meta.append(f"أرسلتها من {country_flag(code)} {cname}")
+            if expiry:
+                meta.append(f"⏳ {expiry}")
+            description = selected["body"] + ("\n\n" + " • ".join(meta) if meta else "")
             self.content.controls.append(self.card(
                 title, description, ft.Icons.MAIL_OUTLINE, [ft.Row(actions)],
             ))
@@ -2764,7 +2945,7 @@ class NanoChat:
             for item in own[:30]:
                 remaining = bottle_time_left(item.get("created_at", ""))
                 rows.append(ft.Row([
-                    ft.Text(item["body"][:45] + ("…" if len(item["body"]) > 45 else ""), size=12, expand=True),
+                    ft.Text(country_flag(self.profile.get("country_code", "")) + " " + item["body"][:43] + ("…" if len(item["body"]) > 45 else ""), size=12, expand=True),
                     ft.Text(remaining, size=10, color=ft.Colors.GREY_400),
                     ft.TextButton("عرض", on_click=lambda _, b=item: self._select_bottle(b)),
                 ], spacing=6))
@@ -2792,7 +2973,7 @@ class NanoChat:
     async def ocean_loop(self):
         while True:
             await asyncio.sleep(1.2)
-            if self.onboarding_step is not None or self.tab != 2 or not self._wave_controls:
+            if self.onboarding_step is not None or self.tab != 3 or not self._wave_controls:
                 continue
             self.ocean_phase = 1 - self.ocean_phase
             for index, control in enumerate(self._wave_controls):
@@ -2803,9 +2984,15 @@ class NanoChat:
 
     async def _trip_found(self, partner: dict):
         self.trip_waiting = False
+        self._trip_had_session = True
         self.fly_progress = 1.0
         await self.refresh_data()
-        self.peer = {"id": partner["id"], "nano_id": partner["nano_id"], "display_name": partner["display_name"]}
+        self.peer = {
+            "id": partner["id"], "nano_id": partner["nano_id"],
+            "display_name": partner["display_name"],
+            "country_code": partner.get("country_code", ""),
+            "country_name": partner.get("country_name", ""),
+        }
         self.draft = ""
         self.report_mode = False
         self._near_bottom = True
@@ -2815,15 +3002,17 @@ class NanoChat:
         self.search_query = ""
         self.icebreaker = random.choice(ICEBREAKERS)
         self.tab = 0
-        self.nav.selected_index = 0
-        self.notice("وجدنا لك رفيق رحلة! ابدأ الحديث")
+        if hasattr(self, "nav"):
+            self.nav.selected_index = 0
+        flag = country_flag(self.peer.get("country_code", ""))
+        self.notice(f"وجدنا لك رفيق رحلة {flag} {self.peer.get('country_name') or 'من العالم'}! ابدأ الحديث")
         self.render()
         if hasattr(self.page, "run_task"):
             self.page.run_task(self._mark_read, partner["id"])
 
     def go_account(self, _):
-        self.tab = 3
-        self.nav.selected_index = 3
+        self.tab = 4
+        self.nav.selected_index = 4
         self.render()
 
     def _set_login_mode(self, mode):
@@ -3474,6 +3663,9 @@ class NanoChat:
             ],
         )
 
+    def _country_label(self) -> str:
+        return country_label(self.profile.get("country_code", ""))
+
     def account_view(self):
         self.content.controls.append(ft.Image(src="logo.png", width=76, height=76, fit=ft.ImageFit.CONTAIN))
         self.content.controls.append(ft.Text(f"NanoChat {__version__}", size=24, weight=ft.FontWeight.BOLD))
@@ -3491,11 +3683,23 @@ class NanoChat:
         name = ft.TextField(label="الاسم", value=self.profile.get("display_name", ""), max_length=60)
         username = ft.TextField(label="اسم المستخدم بالإنجليزية", value=self.profile.get("username") or "", max_length=24)
         discover = ft.Switch(label="السماح بالعثور عليّ بالمعرّف والاسم", value=self.profile.get("discoverable", False))
+        current_country = (self.profile.get("country_code") or "").upper()
+        country = ft.Dropdown(
+            label="الدولة (تظهر في Nano Fly وOcean)",
+            value=current_country if current_country else None,
+            options=[ft.dropdown.Option(code, text=label) for code, label in country_options()],
+            expand=True,
+        )
 
         async def save(_):
             async def action():
                 await self.api.rpc("update_profile", new_name=name.value or "", new_username=username.value or "",
                                    allow_discovery=discover.value)
+                if country.value:
+                    await self.api.rpc(
+                        "set_country", new_code=country.value,
+                        new_name=country_name(country.value),
+                    )
                 await self.refresh_data()
                 self.notice("تم حفظ ملفك")
             await self.perform(action)
@@ -3548,8 +3752,8 @@ class NanoChat:
             await self.perform(action)
 
         self.content.controls.extend([
-            ft.Text(f"Nano ID: {self.profile.get('nano_id', '…')}", selectable=True),
-            name, username, discover, ft.FilledButton("حفظ الملف", on_click=save),
+            ft.Text(f"Nano ID: {self.profile.get('nano_id', '…')} • {self._country_label()}", selectable=True),
+            name, username, country, discover, ft.FilledButton("حفظ الملف", on_click=save),
             *self._admin_entry_card(),
             ft.Text("الجلسة محفوظة على هذا الجهاز وتُستعاد تلقائياً عند إعادة تشغيل التطبيق."),
             ft.Text(f"مفتاح التشفير لهذا الجهاز: {self.identity.fingerprint}…"),
@@ -3708,10 +3912,7 @@ class NanoChat:
                 if self.peer and received:
                     await self._mark_read(self.peer["id"])
                 if self.trip_waiting:
-                    partners = await self.api.rpc("find_trip", trip_language=self.trip_language,
-                                                  trip_interest=self.trip_interest)
-                    if partners:
-                        await self._trip_found(partners[0])
+                    await self._trip_poll()
                 if received:
                     if self.peer and self.tab == 0:
                         self._refresh_conversation_messages()

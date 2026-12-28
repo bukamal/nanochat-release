@@ -62,7 +62,7 @@ def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):
     ]
     app.admin_usage = {"profiles": 10, "bottles_active": 2, "stories_active": 1,
                        "envelopes_pending": 3, "reports_open": 1}
-    app.tab = 3
+    app.tab = 4
     app.render()
     assert app.content.controls
     app.show_admin = False
@@ -72,11 +72,11 @@ def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):
     app.render()
     app.trip_waiting = False
     app.blocked = [{"id": "carol", "nano_id": 10000002, "display_name": "Carol"}]
-    app.tab = 3
+    app.tab = 4
     app.render()
     app.passport = {"trips": 3, "partners": 2}
     app.confirm_delete = True
-    app.tab = 3
+    app.tab = 4
     app.render()
     app.confirm_delete = False
     app.peer = app.contacts[0]
@@ -113,7 +113,7 @@ def test_onboarding_completes_and_persists(tmp_path, monkeypatch):
         app.next_onboarding(None)
     assert app.onboarding_step is None
     assert app.store.get_setting("onboarding_done") == "1"
-    assert app.tab == 3
+    assert app.tab == 4
     app.store.close()
     reopened = NanoChat(Page())
     assert reopened.onboarding_step is None
@@ -126,7 +126,7 @@ def test_login_modes_and_recovery_construct(tmp_path, monkeypatch):
     monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
     app = NanoChat(Page())
     app.finish_onboarding()
-    app.tab = 3
+    app.tab = 4
     app.render()
     assert app.login_mode == "otp"
     app._set_login_mode("password")
@@ -158,6 +158,8 @@ def test_fly_map_and_ocean_render_and_animate(tmp_path, monkeypatch):
     app.tab = 2
     app.render()
     assert app._fly_plane is not None
+    app.tab = 3
+    app.render()
     assert len(app._wave_controls) == 3
     assert app.store.bottles("alice")[0]["body"] == "رسالة عائمة"
     start = city_by_name(app.fly_departure)
@@ -169,6 +171,7 @@ def test_fly_map_and_ocean_render_and_animate(tmp_path, monkeypatch):
     assert app.fly_progress == 1.0
     app._choose_fly_destination(app.fly_departure)
     assert app.fly_destination == app.fly_departure
+    app.tab = 2
     app.render()
     assert app._fly_plane is not None
     x, y = bottle_position("bottle-1")
@@ -539,7 +542,7 @@ def test_restore_session_renders_logged_in_even_when_sync_fails(tmp_path, monkey
     app.api.restore_session = restore_ok
     app.api.sync = sync_fail
     app.api.rpc = fake_rpc
-    app.tab = 3
+    app.tab = 4
     app.render()
     asyncio.run(app.restore_session())
     assert app.api.user_id == "alice"
@@ -574,4 +577,53 @@ def test_restore_keeps_token_on_network_error_and_drops_on_auth_error(tmp_path, 
     app.api.restore_session = auth_fail
     asyncio.run(app.restore_session())
     assert app._load_refresh_token() == ""
+    app.store.close()
+
+
+def test_countries_and_real_map_url():
+    import base64
+    from nanochat.countries import country_flag, country_label, country_name
+    from nanochat.main import leaflet_url
+
+    assert country_flag("SA") == "🇸🇦"
+    assert country_name("EG") == "مصر"
+    assert "السعودية" in country_label("SA")
+    url = leaflet_url([
+        {"lat": 24.0, "lon": 45.0, "label": "الرياض"},
+        {"lat": 50.0, "lon": 15.0, "label": "أوروبا"},
+    ])
+    assert url.startswith("data:text/html;base64,")
+    html = base64.b64decode(url.split(",", 1)[1]).decode("utf-8")
+    assert "tile.openstreetmap.org" in html
+    assert "الرياض" in html
+
+
+def test_trip_poll_opens_chat_for_waiting_user(tmp_path, monkeypatch):
+    import asyncio
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(Page())
+    app.finish_onboarding()
+    app.api.session = {"user": {"id": "alice"}}
+    app.profile = {"nano_id": 10000000, "country_code": "SA", "country_name": "السعودية"}
+    app.trip_waiting = True
+    app.trip_mode = "session"
+
+    async def no_refresh():
+        return None
+
+    async def fake_rpc(name, **params):
+        if name == "trip_status":
+            return [{"id": "bob", "nano_id": 10000001, "display_name": "Bob",
+                     "country_code": "EG", "country_name": "مصر"}]
+        raise AssertionError(name)
+
+    app.refresh_data = no_refresh
+    app.api.rpc = fake_rpc
+    asyncio.run(app._trip_poll())
+    assert app.trip_waiting is False
+    assert app.peer["country_code"] == "EG"
+    assert app.tab == 0
     app.store.close()

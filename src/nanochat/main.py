@@ -12,7 +12,6 @@ from uuid import uuid4
 
 import flet as ft
 import flet_audio_recorder as far
-import flet_permission_handler as fph
 
 from nanochat import __version__, theme, updater
 from nanochat.cloud import CloudError, SupabaseAPI
@@ -1008,20 +1007,15 @@ class NanoChat:
             if not hasattr(self.page, "overlay"):
                 raise ValueError("التسجيل غير متاح في هذه البيئة")
             if getattr(self, "_audio_recorder", None) is None:
-                self._permission_handler = fph.PermissionHandler()
                 self._audio_recorder = far.AudioRecorder(audio_encoder=far.AudioEncoder.AACLC)
-                self.page.overlay.extend([self._permission_handler, self._audio_recorder])
+                self.page.overlay.append(self._audio_recorder)
                 self.page.update()
-            status = await self._permission_handler.request_permission_async(
-                fph.PermissionType.MICROPHONE
-            )
-            if status not in (fph.PermissionStatus.GRANTED, fph.PermissionStatus.LIMITED):
-                raise ValueError("يلزم منح إذن الميكروفون للتسجيل")
             folder = data_directory() / "voice"
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             path = folder / f"{uuid4()}.m4a"
             started = await self._audio_recorder.invoke_method_async(
-                "start_recording", {"outputPath": str(path)}, wait_for_result=True, wait_timeout=15
+                "start_recording", {"outputPath": str(path)},
+                wait_for_result=True, wait_timeout=90,
             )
             if started != "true":
                 raise ValueError("تعذر بدء التسجيل")

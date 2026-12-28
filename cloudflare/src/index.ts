@@ -288,7 +288,7 @@ export default {
     }
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, cors);
-    if (url.pathname === "/health") return json({ service: "nanochat-edge", version: "0.3.33" }, 200, cors);
+    if (url.pathname === "/health") return json({ service: "nanochat-edge", version: "0.3.34" }, 200, cors);
     if (url.pathname !== "/v1/capabilities") return json({ error: "not_found" }, 404, cors);
     const token = request.headers.get("Authorization");
     if (!token?.startsWith("Bearer ")) return json({ error: "unauthorized" }, 401, cors);

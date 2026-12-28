@@ -62,6 +62,12 @@ class LocalStore:
                 account TEXT NOT NULL, story_id TEXT NOT NULL, viewed_at TEXT NOT NULL,
                 PRIMARY KEY(account,story_id)
             );
+            CREATE TABLE IF NOT EXISTS notifications (
+                id TEXT PRIMARY KEY, account TEXT NOT NULL, kind TEXT NOT NULL,
+                title TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL,
+                read INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS notifications_account ON notifications(account,created_at);
         """)
         # Upgrade databases created before the seen flag existed.
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(messages)")}
@@ -72,7 +78,7 @@ class LocalStore:
         if "read_at" not in columns:
             self.db.execute("ALTER TABLE messages ADD COLUMN read_at TEXT")
         self._encrypt_legacy_rows()
-        self.db.execute("PRAGMA user_version=8")
+        self.db.execute("PRAGMA user_version=9")
 
     @staticmethod
     def _load_key(path: Path, key_path: Path | None) -> bytes:
@@ -257,6 +263,41 @@ class LocalStore:
             rows = self.db.execute("SELECT * FROM notes ORDER BY created_at DESC")
             return [self._decrypt_row(row) for row in rows]
 
+    def add_notification(self, account: str, kind: str, title: str, body: str) -> None:
+        with self._lock, self.db:
+            self.db.execute(
+                "INSERT INTO notifications(id,account,kind,title,body,created_at,read) VALUES (?,?,?,?,?,?,0)",
+                (str(uuid4()), account, kind, title, self._encrypt(body), self.timestamp()),
+            )
+            self.db.execute(
+                "DELETE FROM notifications WHERE account=? AND id NOT IN "
+                "(SELECT id FROM notifications WHERE account=? ORDER BY created_at DESC LIMIT 100)",
+                (account, account),
+            )
+
+    def notifications(self, account: str) -> list[dict]:
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT * FROM notifications WHERE account=? ORDER BY created_at DESC LIMIT 100",
+                (account,),
+            )
+            return [self._decrypt_row(row) for row in rows]
+
+    def unread_notifications(self, account: str) -> int:
+        with self._lock:
+            row = self.db.execute(
+                "SELECT COUNT(*) AS n FROM notifications WHERE account=? AND read=0", (account,)
+            ).fetchone()
+            return int(row["n"])
+
+    def mark_notifications_read(self, account: str) -> None:
+        with self._lock, self.db:
+            self.db.execute("UPDATE notifications SET read=1 WHERE account=?", (account,))
+
+    def clear_notifications(self, account: str) -> None:
+        with self._lock, self.db:
+            self.db.execute("DELETE FROM notifications WHERE account=?", (account,))
+
     def mark_story_viewed(self, account: str, story_id: str) -> None:
         with self._lock, self.db:
             self.db.execute(
@@ -397,6 +438,7 @@ class LocalStore:
             self.db.execute("DELETE FROM drafts WHERE account=?", (account,))
             self.db.execute("DELETE FROM conversation_settings WHERE account=?", (account,))
             self.db.execute("DELETE FROM story_views WHERE account=?", (account,))
+            self.db.execute("DELETE FROM notifications WHERE account=?", (account,))
 
     def close(self) -> None:
         with self._lock:

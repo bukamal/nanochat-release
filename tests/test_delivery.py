@@ -192,6 +192,19 @@ def test_local_content_is_encrypted_at_rest(tmp_path):
     reopened.close()
 
 
+def test_local_notification_center(tmp_path):
+    store = LocalStore(tmp_path / "local.db")
+    store.add_notification("alice", "message", "جديد", "نص")
+    assert store.unread_notifications("alice") == 1
+    assert store.notifications("alice")[0]["body"] == "نص"
+    assert store.notifications("bob") == []
+    store.mark_notifications_read("alice")
+    assert store.unread_notifications("alice") == 0
+    store.clear_notifications("alice")
+    assert store.notifications("alice") == []
+    store.close()
+
+
 def test_story_views_are_local_and_scoped(tmp_path):
     store = LocalStore(tmp_path / "local.db")
     store.mark_story_viewed("alice", "s1")

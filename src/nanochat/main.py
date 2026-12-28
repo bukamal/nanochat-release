@@ -155,6 +155,7 @@ class NanoChat:
         self.ocean_phase = 0
         self.is_admin = False
         self.show_admin = False
+        self.show_notifications = False
         self.admin_reports: list[dict] = []
         self.admin_usage: dict = {}
         self.media_files: dict[str, Path] = {}
@@ -256,6 +257,8 @@ class NanoChat:
                     ft.Image(src="logo.png", width=44, height=44, fit=ft.ImageFit.CONTAIN),
                     ft.Column([ft.Text("NanoChat", size=26, weight=ft.FontWeight.BOLD, color="white"),
                                ft.Text("العالم أقرب مما تتخيل", color="white", size=12)], expand=True),
+                    ft.IconButton(ft.Icons.NOTIFICATIONS_OUTLINED, icon_color="white",
+                                  tooltip="الإشعارات", on_click=self.open_notifications),
                     self.unread_badge,
                     ft.IconButton(ft.Icons.DARK_MODE_OUTLINED, icon_color="white", on_click=self.toggle_theme),
                 ]),
@@ -375,6 +378,12 @@ class NanoChat:
             pass
 
     def _notify_new_messages(self, count: int):
+        account = self.api.user_id
+        if account:
+            try:
+                self.store.add_notification(account, "message", "رسالة جديدة", f"وصلت {count} رسالة جديدة")
+            except Exception:
+                pass
         text = f"📩 وصلت {count} رسالة جديدة"
         if hasattr(self.page, "open"):
             self.page.open(ft.SnackBar(ft.Text(text), duration=3500))
@@ -558,6 +567,8 @@ class NanoChat:
             self.content_container.padding = 16
         if self.onboarding_step is not None:
             self._onboarding_view()
+        elif self.show_notifications:
+            self._notifications_view()
         elif self.tab == 0:
             self.chat_view()
         elif self.tab == 1:
@@ -576,6 +587,42 @@ class NanoChat:
             self.header.visible = self.onboarding_step is None
         self._refresh_unread_badge()
         self.page.update()
+
+    def open_notifications(self, _):
+        self.show_notifications = True
+        account = self.api.user_id
+        if account:
+            self.store.mark_notifications_read(account)
+        self.render()
+
+    def _notifications_view(self):
+        def back(_):
+            self.show_notifications = False
+            self.render()
+
+        def clear(_):
+            account = self.api.user_id
+            if account:
+                self.store.clear_notifications(account)
+            self.render()
+
+        self.content.controls.extend([
+            ft.Row([
+                ft.TextButton("العودة", on_click=back),
+                ft.TextButton("حذف الكل", on_click=clear),
+            ], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
+            ft.Text("الإشعارات", size=22, weight=ft.FontWeight.BOLD),
+        ])
+        account = self.api.user_id
+        items = self.store.notifications(account) if account else []
+        if not items:
+            self.content.controls.append(ft.Text("لا توجد إشعارات بعد", color=ft.Colors.GREY_400))
+            return
+        for item in items:
+            self.content.controls.append(self.card(
+                item["title"], item["body"], ft.Icons.NOTIFICATIONS_OUTLINED,
+                [ft.Text(item["created_at"][:16], size=10)],
+            ))
 
     def _onboarding_view(self):
         index = max(0, min(self.onboarding_step or 0, len(ONBOARDING_PAGES) - 1))

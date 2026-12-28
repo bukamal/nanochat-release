@@ -46,8 +46,8 @@ AUDIO_EXTENSIONS = {
 }
 MAP_WIDTH = 360
 MAP_HEIGHT = 220
-DEFAULT_FLY_CITY = "الرياض"
-DEFAULT_FLY_DESTINATION = "لندن"
+DEFAULT_FLY_CITY = "آسيا"
+DEFAULT_FLY_DESTINATION = "أوروبا"
 ONBOARDING_PAGES = [
     {
         "title": "أهلاً بك في NanoChat",
@@ -74,27 +74,28 @@ ONBOARDING_PAGES = [
         "accent": theme.PRIMARY,
     },
 ]
-FLY_CITIES = [
-    {"name": "الرياض", "language": "العربية", "x": 0.61, "y": 0.52},
-    {"name": "القاهرة", "language": "العربية", "x": 0.55, "y": 0.45},
-    {"name": "دبي", "language": "العربية", "x": 0.64, "y": 0.52},
-    {"name": "الدار البيضاء", "language": "العربية", "x": 0.46, "y": 0.46},
-    {"name": "لندن", "language": "الإنجليزية", "x": 0.47, "y": 0.33},
-    {"name": "نيويورك", "language": "الإنجليزية", "x": 0.27, "y": 0.40},
-    {"name": "سيدني", "language": "الإنجليزية", "x": 0.86, "y": 0.77},
-    {"name": "باريس", "language": "الفرنسية", "x": 0.49, "y": 0.37},
-    {"name": "مونتريال", "language": "الفرنسية", "x": 0.28, "y": 0.35},
-    {"name": "إسطنبول", "language": "التركية", "x": 0.55, "y": 0.41},
-    {"name": "مدريد", "language": "الإسبانية", "x": 0.46, "y": 0.44},
-    {"name": "برلين", "language": "الألمانية", "x": 0.51, "y": 0.35},
+FLY_CONTINENTS = [
+    {"name": "أفريقيا", "x": 0.53, "y": 0.58},
+    {"name": "أوروبا", "x": 0.50, "y": 0.35},
+    {"name": "آسيا", "x": 0.69, "y": 0.43},
+    {"name": "أمريكا الشمالية", "x": 0.26, "y": 0.36},
+    {"name": "أمريكا الجنوبية", "x": 0.33, "y": 0.68},
+    {"name": "أوقيانوسيا", "x": 0.84, "y": 0.75},
 ]
-
+FLY_CITIES = FLY_CONTINENTS
+_LEGACY_CONTINENTS = {
+    "الرياض": "آسيا", "القاهرة": "أفريقيا", "دبي": "آسيا", "الدار البيضاء": "أفريقيا",
+    "لندن": "أوروبا", "نيويورك": "أمريكا الشمالية", "سيدني": "أوقيانوسيا",
+    "باريس": "أوروبا", "مونتريال": "أمريكا الشمالية", "إسطنبول": "آسيا",
+    "مدريد": "أوروبا", "برلين": "أوروبا",
+}
 
 def city_by_name(name: str) -> dict:
-    for city in FLY_CITIES:
+    name = _LEGACY_CONTINENTS.get(name, name)
+    for city in FLY_CONTINENTS:
         if city["name"] == name:
             return city
-    return FLY_CITIES[0]
+    return FLY_CONTINENTS[0]
 
 
 def route_point(start: dict, end: dict, progress: float) -> tuple[float, float]:
@@ -142,6 +143,13 @@ class NanoChat:
         self.login_code_sent = False
         self.fly_departure = self.store.get_setting("fly_departure", DEFAULT_FLY_CITY)
         self.fly_destination = self.store.get_setting("fly_destination", DEFAULT_FLY_DESTINATION)
+        names = {item["name"] for item in FLY_CONTINENTS}
+        self.fly_departure = _LEGACY_CONTINENTS.get(self.fly_departure, self.fly_departure)
+        self.fly_destination = _LEGACY_CONTINENTS.get(self.fly_destination, self.fly_destination)
+        if self.fly_departure not in names:
+            self.fly_departure = DEFAULT_FLY_CITY
+        if self.fly_destination not in names or self.fly_destination == self.fly_departure:
+            self.fly_destination = DEFAULT_FLY_DESTINATION
         self.fly_progress = 0.0
         self.ocean_selected: dict | None = None
         self.ocean_phase = 0
@@ -192,6 +200,7 @@ class NanoChat:
         self.story_draft = ""
         self.story_author_id = ""
         self.story_index = 0
+        self.story_stats: dict[str, dict] = {}
         self.wide = (getattr(self.page, "width", 0) or 0) >= 900
         self._fly_plane: ft.Control | None = None
         self._wave_controls: list[ft.Control] = []
@@ -937,7 +946,7 @@ class NanoChat:
             isinstance(data, dict)
             and data.get("kind") == "reply"
             and isinstance(data.get("text"), str)
-            and data.get("reply_to")
+            and (data.get("reply_to") or data.get("story_id"))
         ):
             return data
         return None
@@ -1376,14 +1385,19 @@ class NanoChat:
             if media:
                 body_controls = self._media_controls(media)
             elif reply:
-                original = reply_lookup.get(str(reply["reply_to"]))
-                preview = self._message_text(original["body"]) if original else "رسالة سابقة"
+                if reply.get("reply_to"):
+                    original = reply_lookup.get(str(reply["reply_to"]))
+                    preview = self._message_text(original["body"]) if original else "رسالة سابقة"
+                    quote_label = "رداً على"
+                else:
+                    preview = str(reply.get("story_preview") or "حالة")
+                    quote_label = "رداً على حالة"
                 if len(preview) > 120:
                     preview = preview[:119] + "…"
                 body_controls = [
                     ft.Container(
                         ft.Column([
-                            ft.Text("رداً على", size=9, color="#CBD5E1"),
+                            ft.Text(quote_label, size=9, color="#CBD5E1"),
                             ft.Text(preview, size=11, max_lines=2, color="white"),
                         ], spacing=2, tight=True),
                         padding=ft.padding.only(left=8, right=8, top=6, bottom=6),
@@ -1818,10 +1832,54 @@ class NanoChat:
             group["stories"].append(story)
         return list(groups.values())
 
+    async def _record_story_view(self, story_id: str):
+        try:
+            await self.api.rpc("mark_story_view", sid=story_id)
+        except CloudError:
+            pass
+
+    async def _load_story_stats(self):
+        if not self.api.user_id:
+            return
+        try:
+            rows = await self.api.rpc("my_story_stats")
+        except CloudError:
+            return
+        self.story_stats = {str(row["story_id"]): row for row in (rows or [])}
+        if self.story_author_id:
+            self.render()
+
+    async def _send_story_reply(self, story: dict, group: dict, text: str):
+        account = self.api.user_id
+        if not account:
+            raise ValueError("سجّل الدخول أولاً")
+        contact = next((c for c in self.contacts if c["id"] == group["author_id"]), None)
+        if not contact:
+            raise ValueError("أضف صاحب الحالة كصديق للرد")
+        preview, _ = self._story_parsed(story)
+        descriptor = json.dumps({
+            "kind": "reply",
+            "text": text,
+            "story_id": str(story["id"]),
+            "story_preview": preview[:200],
+        }, ensure_ascii=False)
+        message_id = self.store.queue(account, contact["id"], descriptor)
+        await self.api.sync(self.store)
+        try:
+            await self.api.rpc("record_story_reply", sid=story["id"], mid=message_id)
+        except CloudError:
+            pass
+        self.notice("أُرسل ردك على الحالة")
+
     def _story_mark_viewed(self, story: dict):
         account = self.api.user_id
-        if account:
-            self.store.mark_story_viewed(account, str(story["id"]))
+        if not account:
+            return
+        story_id = str(story["id"])
+        was_viewed = story_id in self.store.viewed_story_ids(account)
+        self.store.mark_story_viewed(account, story_id)
+        if not was_viewed and str(story.get("author_id")) != account and hasattr(self.page, "run_task"):
+            self.page.run_task(self._record_story_view, story_id)
 
     def _open_story_viewer(self, author_id: str):
         group = next((g for g in self._story_groups() if g["author_id"] == author_id), None)
@@ -1832,6 +1890,8 @@ class NanoChat:
         self.story_index = 0
         self._story_mark_viewed(group["stories"][0])
         self.render()
+        if author_id == self.api.user_id and hasattr(self.page, "run_task"):
+            self.page.run_task(self._load_story_stats)
 
     def _story_prev(self, _):
         group = next((g for g in self._story_groups() if g["author_id"] == self.story_author_id), None)
@@ -2034,32 +2094,74 @@ class NanoChat:
                 actions = [
                     ft.IconButton(ft.Icons.ARROW_BACK, on_click=self._story_prev, tooltip="السابق"),
                     ft.IconButton(ft.Icons.ARROW_FORWARD, on_click=self._story_next, tooltip="التالي"),
-                    ft.FilledTonalButton("رد", on_click=lambda _: self._reply_story(group["author_id"])),
                 ]
                 if is_mine:
                     actions.append(ft.TextButton(
                         "حذف الحالة", on_click=lambda _, item=story: self._delete_story(item),
                     ))
                 actions.append(ft.IconButton(ft.Icons.CLOSE, on_click=self._close_story, tooltip="إغلاق"))
+                header_extra = []
+                if is_mine:
+                    stats = self.story_stats.get(str(story["id"]), {})
+                    header_extra.append(ft.Text(
+                        f"👁 {int(stats.get('views', 0))} مشاهدة • 💬 {int(stats.get('replies', 0))} رد",
+                        size=10, color="#E2E8F0",
+                    ))
+                viewer_children = [
+                    progress,
+                    ft.Row([
+                        self._avatar(group["display_name"]),
+                        ft.Column([
+                            ft.Text(group["display_name"], weight=ft.FontWeight.BOLD, color="white"),
+                            ft.Text(self._story_remaining(story.get("expires_at", "")),
+                                    size=10, color="#E2E8F0"),
+                            *header_extra,
+                        ], expand=True, spacing=0),
+                    ], spacing=8),
+                    ft.Container(
+                        ft.Text(text, size=22, color="white", weight=ft.FontWeight.BOLD,
+                                selectable=True, text_align=ft.TextAlign.CENTER),
+                        expand=True, alignment=ft.alignment.center, padding=16,
+                    ),
+                ]
+                if not is_mine:
+                    reply_field = ft.TextField(
+                        hint_text="اكتب رداً على الحالة…", expand=True, dense=True,
+                        max_length=1000, border_radius=22, filled=True,
+                    )
+
+                    async def send_reply(_):
+                        async def action():
+                            value = (reply_field.value or "").strip()
+                            if not value:
+                                raise ValueError("اكتب رداً أولاً")
+                            await self._send_story_reply(story, group, value)
+                            reply_field.value = ""
+                            self.page.update()
+                        await self.perform(action)
+
+                    def quick_reaction(value: str):
+                        async def handler(_):
+                            async def action():
+                                await self._send_story_reply(story, group, value)
+                            await self.perform(action)
+                        return handler
+
+                    viewer_children.append(ft.Row([
+                        ft.TextButton("❤️", on_click=quick_reaction("❤️")),
+                        ft.TextButton("😂", on_click=quick_reaction("😂")),
+                        ft.TextButton("👏", on_click=quick_reaction("👏")),
+                        ft.TextButton("🔥", on_click=quick_reaction("🔥")),
+                    ], alignment=ft.MainAxisAlignment.CENTER, spacing=4))
+                    viewer_children.append(ft.Row([
+                        reply_field,
+                        ft.IconButton(ft.Icons.SEND_ROUNDED, on_click=send_reply,
+                                      bgcolor=theme.PRIMARY, icon_color="white", tooltip="إرسال الرد"),
+                    ], vertical_alignment=ft.CrossAxisAlignment.END, spacing=4))
+                viewer_children.append(ft.Row(actions, alignment=ft.MainAxisAlignment.CENTER, spacing=4))
                 body_items.append(ft.Container(
-                    ft.Column([
-                        progress,
-                        ft.Row([
-                            self._avatar(group["display_name"]),
-                            ft.Column([
-                                ft.Text(group["display_name"], weight=ft.FontWeight.BOLD, color="white"),
-                                ft.Text(self._story_remaining(story.get("expires_at", "")),
-                                        size=10, color="#E2E8F0"),
-                            ], expand=True, spacing=0),
-                        ], spacing=8),
-                        ft.Container(
-                            ft.Text(text, size=22, color="white", weight=ft.FontWeight.BOLD,
-                                    selectable=True, text_align=ft.TextAlign.CENTER),
-                            expand=True, alignment=ft.alignment.center, padding=16,
-                        ),
-                        ft.Row(actions, alignment=ft.MainAxisAlignment.CENTER, spacing=4),
-                    ], expand=True, spacing=10),
-                    height=390, padding=18, border_radius=24,
+                    ft.Column(viewer_children, expand=True, spacing=10),
+                    height=500 if not is_mine else 420, padding=18, border_radius=24,
                     gradient=ft.LinearGradient(colors=colors),
                     shadow=ft.BoxShadow(blur_radius=18, color="#33000000"),
                 ))
@@ -2166,19 +2268,14 @@ class NanoChat:
                 width=distance, height=2, bgcolor="#67E8F9", opacity=0.9,
                 left=mid_x - distance / 2, top=mid_y - 1, rotate=ft.Rotate(angle),
             ))
-        for city in FLY_CITIES:
+        for city in FLY_CONTINENTS:
             is_departure = city["name"] == departure["name"]
             is_destination = city["name"] == destination["name"]
             color = "#FDE68A" if is_departure else ("#F472B6" if is_destination else "#E2E8F0")
             icon = ft.Icons.HOME if is_departure else ft.Icons.LOCATION_ON
 
             def choose(_, name=city["name"]):
-                if name == self.fly_departure:
-                    return
-                self.fly_destination = name
-                self.store.set_setting("fly_destination", name)
-                self.fly_progress = 0.0
-                self.render()
+                self._choose_fly_destination(name)
 
             controls.append(ft.Container(
                 ft.Icon(icon, size=14, color=color),
@@ -2186,6 +2283,19 @@ class NanoChat:
                 left=city["x"] * MAP_WIDTH - 11, top=city["y"] * MAP_HEIGHT - 11,
                 tooltip=city["name"], on_click=choose,
             ))
+            if is_departure or is_destination:
+                controls.append(ft.Container(
+                    ft.Text(city["name"], size=9, color=color, weight=ft.FontWeight.BOLD),
+                    left=max(2, min(MAP_WIDTH - 90, city["x"] * MAP_WIDTH - 30)),
+                    top=max(2, city["y"] * MAP_HEIGHT + 11),
+                    width=90,
+                ))
+        controls.append(ft.Container(
+            ft.Text(f"✈️ {departure['name']} → {destination['name']}",
+                    size=11, color="white", weight=ft.FontWeight.BOLD),
+            left=10, top=10, padding=ft.padding.symmetric(horizontal=10, vertical=5),
+            bgcolor="#55000000", border_radius=12,
+        ))
         x, y = route_point(departure, destination, self.fly_progress)
         plane = ft.Container(
             ft.Icon(ft.Icons.FLIGHT, size=20, color="white"),
@@ -2207,34 +2317,45 @@ class NanoChat:
         map_control = self._fly_map()
         if not self.api.user_id:
             self.content.controls.append(self.card(
-                "✈️ Nano Fly", "سجّل الدخول للانطلاق في رحلة ثقافية مع شخص من لغة أخرى.",
+                "✈️ Nano Fly", "سجّل الدخول للانطلاق في رحلة ثقافية بين القارات.",
                 ft.Icons.FLIGHT_TAKEOFF,
                 [map_control, ft.Row([ft.FilledButton("تسجيل الدخول", on_click=self.go_account)],
                                      alignment=ft.MainAxisAlignment.CENTER)],
             ))
             return
         departure = ft.Dropdown(
-            label="موقعك التقريبي", value=self.fly_departure,
-            options=[ft.dropdown.Option(city["name"]) for city in FLY_CITIES], expand=True,
+            label="موقعك التقريبي (قارة)", value=self.fly_departure,
+            options=[ft.dropdown.Option(item["name"]) for item in FLY_CONTINENTS], expand=True,
         )
-        destination = ft.Dropdown(
-            label="وجهة الرحلة", value=self.fly_destination,
-            options=[ft.dropdown.Option(city["name"]) for city in FLY_CITIES], expand=True,
+        language = ft.Dropdown(
+            label="لغة التواصل", value=self.trip_language if self.trip_language in LANGUAGES else LANGUAGES[0],
+            options=[ft.dropdown.Option(item) for item in LANGUAGES], expand=True,
         )
         interest = ft.Dropdown(
             label="الاهتمام (اختياري)", value=self.trip_interest if self.trip_interest in INTERESTS else "",
             options=[ft.dropdown.Option(item, text=item or "أي اهتمام") for item in INTERESTS], expand=True,
         )
+        destination_chips = ft.Row([
+            ft.Container(
+                ft.Text(item["name"], size=12,
+                        color="white" if item["name"] == self.fly_destination else ft.Colors.ON_SURFACE),
+                bgcolor=theme.PRIMARY if item["name"] == self.fly_destination else ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                padding=ft.padding.symmetric(horizontal=12, vertical=7),
+                border_radius=16,
+                on_click=lambda _, name=item["name"]: self._choose_fly_destination(name),
+            )
+            for item in FLY_CONTINENTS
+        ], spacing=8, scroll=ft.ScrollMode.AUTO)
 
         async def start(_):
             async def action():
-                self.fly_departure = departure.value or DEFAULT_FLY_CITY
-                self.fly_destination = destination.value or DEFAULT_FLY_DESTINATION
-                if self.fly_departure == self.fly_destination:
+                self.fly_departure = _LEGACY_CONTINENTS.get(departure.value or DEFAULT_FLY_CITY,
+                                                            departure.value or DEFAULT_FLY_CITY)
+                if self.fly_destination == self.fly_departure:
                     raise ValueError("اختر وجهة مختلفة عن موقع الانطلاق")
                 self.store.set_setting("fly_departure", self.fly_departure)
                 self.store.set_setting("fly_destination", self.fly_destination)
-                self.trip_language = city_by_name(self.fly_destination)["language"]
+                self.trip_language = language.value or "العربية"
                 self.trip_interest = interest.value or ""
                 self.trip_waiting = False
                 self.fly_progress = 0.0
@@ -2259,17 +2380,28 @@ class NanoChat:
             await self.perform(action)
 
         controls = [
-            ft.Row([departure, destination], spacing=10),
-            interest,
+            departure,
+            ft.Text("اختر قارة الوجهة", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_400),
+            destination_chips,
+            ft.Row([language, interest], spacing=10),
             map_control,
-            ft.Text(f"من {self.fly_departure} إلى {self.fly_destination} • موقعك تقريبي يدوي بدون GPS", size=11),
+            ft.Text(f"من {self.fly_departure} إلى {self.fly_destination} • لغة التواصل: {self.trip_language} • موقعك تقريبي يدوي بدون GPS",
+                    size=11),
             ft.Row([ft.FilledButton("✈️ ابدأ الرحلة", on_click=start),
                     ft.TextButton("إلغاء الانتظار", on_click=cancel)]),
         ]
-        subtitle = "رحلات ثقافية وتوافق باللغات والاهتمامات — نطابقك مع شخص جاهز الآن."
+        subtitle = "اختر قارة وجهتك ولغة التواصل؛ نطابقك مع شخص جاهز الآن."
         if self.trip_waiting:
-            subtitle = f"ننتظر رفيق رحلة (لغة: {self.trip_language})..."
+            subtitle = f"ننتظر رفيق رحلة إلى {self.fly_destination} (لغة: {self.trip_language})..."
         self.content.controls.append(self.card("✈️ Nano Fly", subtitle, ft.Icons.FLIGHT_TAKEOFF, controls))
+
+    def _choose_fly_destination(self, name: str):
+        if name == self.fly_departure:
+            return
+        self.fly_destination = name
+        self.store.set_setting("fly_destination", name)
+        self.fly_progress = 0.0
+        self.render()
 
     async def _animate_flight(self):
         start = city_by_name(self.fly_departure)

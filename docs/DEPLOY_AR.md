@@ -4,7 +4,7 @@
 
 أنشئ مشروعاً مخصصاً لـNanoChat في حسابك. لا تستخدم مشروع تطبيق آخر أو بياناته. إنشاء الحسابات والخدمات الخارجية يتطلب وصولاً إلى حسابك.
 
-1. افتح SQL Editor وشغّل ملفات `supabase/migrations/` بالترتيب على مشروع جديد مخصص (`202612230001_core.sql` ثم `202612270001_contacts_trips.sql` ثم `202612270002_account_passport.sql` ثم `202612270003_e2ee.sql` ثم `202612270004_admin_reports.sql` ثم `202612270005_receipts.sql` ثم `202612270006_realtime.sql` ثم `202612270007_typing.sql` ثم `202612270008_media.sql`). بديل ذلك ربط Supabase CLI ثم `supabase db push`. تنشئ migration الوسائط bucket `nanochat-media` خاصاً وسياساته تلقائياً.
+1. افتح SQL Editor وشغّل ملفات `supabase/migrations/` بالترتيب على مشروع جديد مخصص (`202612230001_core.sql` ثم `202612270001_contacts_trips.sql` ثم `202612270002_account_passport.sql` ثم `202612270003_e2ee.sql` ثم `202612270004_admin_reports.sql` ثم `202612270005_receipts.sql` ثم `202612270006_realtime.sql` ثم `202612270007_typing.sql` ثم `202612270008_media.sql` ثم `202612270009_story_delete.sql` ثم `202612280001_push.sql` ثم `202612280002_story_replies.sql`). بديل ذلك ربط Supabase CLI ثم `supabase db push`. تنشئ migration الوسائط bucket `nanochat-media` خاصاً وسياساته تلقائياً.
 2. فعّل Email Auth، وعدّل قالبي **Magic link or OTP** و**Confirm sign up** ليحتويا `{{ .Token }}` لإرسال رمز بدلاً من الاكتفاء برابط.
 3. للإرسال خارج عناوين فريق المشروع وإطلاق حقيقي، اضبط SMTP خاصاً بك وراجع حدود البريد ومكافحة الإساءة. مزود البريد الافتراضي ليس حلاً عاماً للإنتاج.
 4. انسخ Project URL والمفتاح Publishable أو anon إلى متغيرات بيئة العميل:

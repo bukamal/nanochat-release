@@ -308,6 +308,17 @@ def test_voice_media_controls_and_duration(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_story_reply_context_and_continent_destinations():
+    import json
+
+    from nanochat.main import FLY_CONTINENTS, NanoChat
+
+    assert {item["name"] for item in FLY_CONTINENTS} >= {"أوروبا", "آسيا", "أفريقيا"}
+    reply = json.dumps({"kind": "reply", "text": "جميل", "story_id": "s1", "story_preview": "حالة"})
+    assert NanoChat._reply_descriptor(reply)["story_id"] == "s1"
+    assert NanoChat._message_text(reply) == "جميل"
+
+
 def test_story_tray_composer_and_viewer_render(tmp_path, monkeypatch):
     import json
     from datetime import datetime, timedelta, timezone

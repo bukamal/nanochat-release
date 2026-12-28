@@ -23,6 +23,20 @@ class NanoPush(ft.Control):
             "install_apk", {"path": str(path)}, wait_for_result=True, wait_timeout=120
         )
 
+    async def start_recording(self, path: str):
+        return await self.invoke_method_async(
+            "start_recording", {"path": str(path)},
+            wait_for_result=True, wait_timeout=90,
+        )
+
+    async def stop_recording(self):
+        return await self.invoke_method_async(
+            "stop_recording", wait_for_result=True, wait_timeout=30
+        )
+
+    async def cancel_recording(self):
+        await self.invoke_method_async("cancel_recording", wait_for_result=False)
+
     def _handle_token(self, event):
         token = event.data.strip() if isinstance(event.data, str) else ""
         if token and self._on_token is not None:

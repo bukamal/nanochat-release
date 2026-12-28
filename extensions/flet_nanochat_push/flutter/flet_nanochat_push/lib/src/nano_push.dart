@@ -7,6 +7,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flet/flet.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:record/record.dart' as rec;
 
 import 'firebase_options.dart';
 
@@ -35,6 +36,7 @@ class NanoPushControl extends StatefulWidget {
 class _NanoPushControlState extends State<NanoPushControl> {
   static const MethodChannel _updaterChannel =
       MethodChannel('com.nano.nanochat/updater');
+  final rec.AudioRecorder _recorder = rec.AudioRecorder();
   StreamSubscription<String>? _tokenSub;
   StreamSubscription<RemoteMessage>? _messageSub;
   StreamSubscription<RemoteMessage>? _openedSub;
@@ -52,6 +54,24 @@ class _NanoPushControlState extends State<NanoPushControl> {
           {"path": path},
         );
         return result ?? "ok";
+      }
+      if (methodName == "start_recording") {
+        final path = args["path"]?.toString() ?? "";
+        if (path.isEmpty) return "false";
+        if (!await _recorder.hasPermission()) return "denied";
+        await _recorder.start(
+          const rec.RecordConfig(encoder: rec.AudioEncoder.aacLc),
+          path: path,
+        );
+        return "true";
+      }
+      if (methodName == "stop_recording") {
+        final path = await _recorder.stop();
+        return path ?? "";
+      }
+      if (methodName == "cancel_recording") {
+        await _recorder.cancel();
+        return "ok";
       }
       return null;
     });
@@ -98,6 +118,7 @@ class _NanoPushControlState extends State<NanoPushControl> {
 
   @override
   void dispose() {
+    _recorder.dispose();
     _tokenSub?.cancel();
     _messageSub?.cancel();
     _openedSub?.cancel();

@@ -257,11 +257,14 @@ def test_nano_push_control_constructs():
     assert push._get_control_name() == "nano_push"
 
 
-def test_audio_recorder_extension_controls_construct():
-    import flet_audio_recorder as far
+def test_push_control_has_recording_methods():
+    from nanochat.push import NanoPush
 
-    recorder = far.AudioRecorder(audio_encoder=far.AudioEncoder.AACLC)
-    assert recorder is not None
+    push = NanoPush()
+    assert hasattr(push, "start_recording")
+    assert hasattr(push, "stop_recording")
+    assert hasattr(push, "cancel_recording")
+    assert hasattr(push, "install_apk")
 
 
 def test_voice_media_controls_and_duration(tmp_path, monkeypatch):

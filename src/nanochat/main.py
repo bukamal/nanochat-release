@@ -11,7 +11,6 @@ from pathlib import Path
 from uuid import uuid4
 
 import flet as ft
-import flet_audio_recorder as far
 
 from nanochat import __version__, theme, updater
 from nanochat.cloud import CloudError, SupabaseAPI
@@ -1006,20 +1005,15 @@ class NanoChat:
                 raise ValueError("سجّل الدخول أولاً")
             if not hasattr(self.page, "overlay"):
                 raise ValueError("التسجيل غير متاح في هذه البيئة")
-            if getattr(self, "_audio_recorder", None) is None:
-                self._audio_recorder = far.AudioRecorder(audio_encoder=far.AudioEncoder.AACLC)
-                self.page.overlay.append(self._audio_recorder)
-                self.page.update()
             folder = data_directory() / "voice"
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             path = folder / f"{uuid4()}.m4a"
-            started = await self._audio_recorder.invoke_method_async(
-                "start_recording", {"outputPath": str(path)},
-                wait_for_result=True, wait_timeout=90,
-            )
+            started = await self.push.start_recording(str(path))
             if started != "true":
+                if started == "denied":
+                    raise ValueError("يلزم منح إذن الميكروفون للتسجيل")
                 raise ValueError("تعذر بدء التسجيل")
-            self.recorder = self._audio_recorder
+            self.recorder = self.push
             self.recording_path = path
             self.recording = True
             self.recording_started = time.time()
@@ -1036,7 +1030,7 @@ class NanoChat:
             if not self.recording or self.recorder is None:
                 return
             duration_ms = max(0, int((time.time() - self.recording_started) * 1000))
-            result_path = await self.recorder.stop_recording_async()
+            result_path = await self.recorder.stop_recording()
             candidate = Path(result_path) if result_path else self.recording_path
             self.recording = False
             self.recorder = None
@@ -1057,7 +1051,7 @@ class NanoChat:
         async def action():
             if self.recorder is not None:
                 try:
-                    await self.recorder.invoke_method_async("cancel_recording")
+                    await self.recorder.cancel_recording()
                 except Exception:
                     pass
             if self.recording_path is not None:

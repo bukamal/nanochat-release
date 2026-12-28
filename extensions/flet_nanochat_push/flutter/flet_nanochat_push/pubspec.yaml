@@ -13,6 +13,7 @@ dependencies:
   flet: ^0.25.2
   firebase_core: ^3.13.0
   firebase_messaging: ^15.2.5
+  record: ^5.2.1
 
 flutter:
   plugin:

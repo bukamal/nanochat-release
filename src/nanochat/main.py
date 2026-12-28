@@ -11,6 +11,8 @@ from pathlib import Path
 from uuid import uuid4
 
 import flet as ft
+import flet_audio_recorder as far
+import flet_permission_handler as fph
 
 from nanochat import __version__, theme
 from nanochat.cloud import CloudError, SupabaseAPI
@@ -155,6 +157,13 @@ class NanoChat:
         self.media_downloading: set[str] = set()
         self.chat_filter = "all"
         self.chat_search = ""
+        self.recording = False
+        self.recorder = None
+        self.recording_path: Path | None = None
+        self.recording_started = 0.0
+        self.recording_elapsed = 0
+        self.recording_label: ft.Text | None = None
+        self._recording_token = 0
         self.story_composer_open = False
         self.story_bg = 0
         self.story_draft = ""
@@ -943,6 +952,91 @@ class NanoChat:
                 pass
         self.notice(f"الملف الصوتي محفوظ محلياً: {path.name}")
 
+    async def _start_recording(self, peer: dict):
+        async def action():
+            if not self.api.user_id:
+                raise ValueError("سجّل الدخول أولاً")
+            if not hasattr(self.page, "overlay"):
+                raise ValueError("التسجيل غير متاح في هذه البيئة")
+            if getattr(self, "_audio_recorder", None) is None:
+                self._permission_handler = fph.PermissionHandler()
+                self._audio_recorder = far.AudioRecorder(audio_encoder=far.AudioEncoder.AACLC)
+                self.page.overlay.extend([self._permission_handler, self._audio_recorder])
+                self.page.update()
+            status = await self._permission_handler.request_permission_async(
+                fph.PermissionType.MICROPHONE
+            )
+            if status not in (fph.PermissionStatus.GRANTED, fph.PermissionStatus.LIMITED):
+                raise ValueError("يلزم منح إذن الميكروفون للتسجيل")
+            folder = data_directory() / "voice"
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path = folder / f"{uuid4()}.m4a"
+            started = self._audio_recorder.start_recording(str(path))
+            if not started:
+                raise ValueError("تعذر بدء التسجيل")
+            self.recorder = self._audio_recorder
+            self.recording_path = path
+            self.recording = True
+            self.recording_started = time.time()
+            self.recording_elapsed = 0
+            self._recording_token += 1
+            token = self._recording_token
+            self.render()
+            if hasattr(self.page, "run_task"):
+                self.page.run_task(self._recording_timer, token)
+        await self.perform(action)
+
+    async def _stop_recording(self, peer: dict):
+        async def action():
+            if not self.recording or self.recorder is None:
+                return
+            duration_ms = max(0, int((time.time() - self.recording_started) * 1000))
+            result_path = await self.recorder.stop_recording_async()
+            candidate = Path(result_path) if result_path else self.recording_path
+            self.recording = False
+            self.recorder = None
+            self.recording_path = None
+            self.recording_label = None
+            self._recording_token += 1
+            if not candidate or not candidate.exists() or candidate.stat().st_size == 0:
+                self.render()
+                raise ValueError("التسجيل فارغ")
+            self.render()
+            await self._upload_and_send_media(
+                str(candidate), "voice.m4a", peer,
+                duration_ms=duration_ms, cleanup_source=True,
+            )
+        await self.perform(action)
+
+    async def _cancel_recording(self, _):
+        async def action():
+            if self.recorder is not None:
+                try:
+                    self.recorder.cancel_recording()
+                except Exception:
+                    pass
+            if self.recording_path is not None:
+                self.recording_path.unlink(missing_ok=True)
+            self.recording = False
+            self.recorder = None
+            self.recording_path = None
+            self.recording_label = None
+            self._recording_token += 1
+            self.render()
+        await self.perform(action)
+
+    async def _recording_timer(self, token: int):
+        while self.recording and token == self._recording_token:
+            await asyncio.sleep(1)
+            if not self.recording or token != self._recording_token:
+                break
+            self.recording_elapsed += 1
+            if self.recording_label is not None:
+                self.recording_label.value = (
+                    f"جارٍ التسجيل… {self._format_duration(self.recording_elapsed * 1000)}"
+                )
+                self.page.update()
+
     def _media_controls(self, media: dict) -> list[ft.Control]:
         name = str(media.get("name") or "ملف")
         try:
@@ -1376,10 +1470,6 @@ class NanoChat:
         def pick_media(_):
             open_picker()
 
-        def pick_audio(_):
-            self.notice("التسجيل المباشر غير متاح في Flet 0.28.3؛ اختر ملفاً صوتياً")
-            open_picker(ft.FilePickerFileType.AUDIO, "اختر ملفاً صوتياً")
-
         subtitle = "يكتب الآن…" if self.typing_peer_id == peer["id"] else "مشفرة من طرف إلى طرف"
         header = ft.Container(
             ft.Row([
@@ -1443,7 +1533,29 @@ class NanoChat:
             )
 
         composer_children: list[ft.Control] = []
-        self.recording_label = None
+        if self.recording:
+            self.recording_label = ft.Text(
+                f"جارٍ التسجيل… {self._format_duration(self.recording_elapsed * 1000)}",
+                expand=True, size=12,
+            )
+
+            async def stop_voice(_):
+                await self._stop_recording(peer)
+
+            async def cancel_voice(_):
+                await self._cancel_recording(_)
+
+            composer_children.append(ft.Container(
+                ft.Row([
+                    ft.Icon(ft.Icons.MIC, color=ft.Colors.RED),
+                    self.recording_label,
+                    ft.IconButton(ft.Icons.STOP, on_click=stop_voice, tooltip="إيقاف وإرسال"),
+                    ft.IconButton(ft.Icons.CLOSE, on_click=cancel_voice, tooltip="إلغاء التسجيل"),
+                ], spacing=4),
+                padding=8, bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST, border_radius=14,
+            ))
+        else:
+            self.recording_label = None
         selected = next(
             (message for message in all_messages if message["id"] == self.selected_message_id), None
         )
@@ -1517,8 +1629,11 @@ class NanoChat:
                 ], spacing=6),
                 padding=12, bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST, border_radius=16,
             ))
+        async def start_voice(_):
+            await self._start_recording(peer)
+
         composer_children.append(ft.Row([
-            ft.IconButton(ft.Icons.MIC, on_click=pick_audio, tooltip="إرسال ملف صوتي"),
+            ft.IconButton(ft.Icons.MIC, on_click=start_voice, tooltip="تسجيل رسالة صوتية"),
             ft.IconButton(ft.Icons.ATTACH_FILE, on_click=pick_media, tooltip="إرفاق ملفات مشفرة (متعدد)"),
             composer,
             ft.IconButton(ft.Icons.SEND_ROUNDED, on_click=send, bgcolor=theme.PRIMARY,

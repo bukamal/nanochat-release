@@ -250,6 +250,17 @@ def test_reply_search_and_message_actions_render(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_audio_recorder_extension_controls_construct():
+    import flet_audio_recorder as far
+    import flet_permission_handler as fph
+
+    recorder = far.AudioRecorder(audio_encoder=far.AudioEncoder.AACLC)
+    handler = fph.PermissionHandler()
+    assert recorder is not None
+    assert handler is not None
+    assert fph.PermissionType.MICROPHONE.value
+
+
 def test_voice_media_controls_and_duration(tmp_path, monkeypatch):
     monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)

@@ -39,6 +39,11 @@ ICEBREAKERS = [
     "ما الكتاب أو الفيلم الذي غيّر نظرتك للحياة؟",
 ]
 SESSION_FILE = "session.json"
+AUDIO_EXTENSIONS = {
+    ".m4a": "audio/mp4", ".aac": "audio/aac", ".mp3": "audio/mpeg",
+    ".wav": "audio/wav", ".ogg": "audio/ogg", ".opus": "audio/opus",
+    ".webm": "audio/webm", ".3gp": "audio/3gpp", ".flac": "audio/flac",
+}
 MAP_WIDTH = 360
 MAP_HEIGHT = 220
 DEFAULT_FLY_CITY = "الرياض"
@@ -938,10 +943,24 @@ class NanoChat:
         return None
 
     @staticmethod
+    def _media_mime(name: str) -> str:
+        guessed = mimetypes.guess_type(name)[0]
+        if guessed and guessed != "application/octet-stream":
+            return guessed
+        return AUDIO_EXTENSIONS.get(Path(name).suffix.lower(), guessed or "application/octet-stream")
+
+    @staticmethod
+    def _is_audio_media(media: dict) -> bool:
+        return (
+            str(media.get("mime") or "").startswith("audio/")
+            or Path(str(media.get("name") or "")).suffix.lower() in AUDIO_EXTENSIONS
+        )
+
+    @staticmethod
     def _message_text(body: str) -> str:
         media = NanoChat._media_descriptor(body)
         if media:
-            if str(media.get("mime") or "").startswith("audio/"):
+            if NanoChat._is_audio_media(media):
                 return "🎙️ رسالة صوتية"
             return f"📎 {media.get('name') or 'ملف'}"
         reply = NanoChat._reply_descriptor(body)
@@ -1106,7 +1125,7 @@ class NanoChat:
             size = 0
         mime = str(media.get("mime") or "")
         cached = self._cached_media_path(media)
-        if mime.startswith("audio/"):
+        if self._is_audio_media(media):
             duration = self._format_duration(media.get("duration_ms"))
             audio_label = f"رسالة صوتية • {duration}" if duration else "رسالة صوتية"
             controls: list[ft.Control] = [ft.Row([
@@ -1223,7 +1242,7 @@ class NanoChat:
             media_id = str(uuid4())
             blob, key = encrypt_media(data)
             storage_path = f"{account}/{media_id}.bin"
-            mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            mime = self._media_mime(name)
             await self.api.upload_media(storage_path, blob)
             await self.api.rpc(
                 "create_media", media_id=media_id, recipient_id=peer["id"],

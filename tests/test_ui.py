@@ -269,6 +269,14 @@ def test_push_control_has_recording_methods():
     assert hasattr(push, "stop_audio")
 
 
+def test_audio_mime_detected_without_system_database():
+    from nanochat.main import NanoChat
+
+    assert NanoChat._media_mime("voice.m4a") == "audio/mp4"
+    assert NanoChat._is_audio_media({"name": "voice.m4a", "mime": "application/octet-stream"})
+    assert NanoChat._message_text('{"kind":"media","id":"a","key":"k","path":"p","name":"voice.m4a","mime":"application/octet-stream"}') == "🎙️ رسالة صوتية"
+
+
 def test_voice_media_cache_detection(tmp_path, monkeypatch):
     monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)

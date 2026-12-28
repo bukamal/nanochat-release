@@ -66,17 +66,7 @@ jobs:
           TAG="v${VERSION}"
           HASH=$(sha256sum build/NanoChat.apk | awk '{print $1}')
           SIZE=$(stat -c%s build/NanoChat.apk)
-          python - <<PYEOF
-import json
-from pathlib import Path
-Path("build/update.json").write_text(json.dumps({
-    "version": "${VERSION}",
-    "filename": "NanoChat.apk",
-    "sha256": "${HASH}",
-    "size": ${SIZE},
-    "notes": "Built from run ${GITHUB_RUN_ID}",
-}, ensure_ascii=False), encoding="utf-8")
-PYEOF
+          VERSION="$VERSION" HASH="$HASH" SIZE="$SIZE" RUN_ID="$GITHUB_RUN_ID" python -c 'import json,os; from pathlib import Path; Path("build/update.json").write_text(json.dumps({"version":os.environ["VERSION"],"filename":"NanoChat.apk","sha256":os.environ["HASH"],"size":int(os.environ["SIZE"]),"notes":"Built from run "+os.environ["RUN_ID"]}, ensure_ascii=False), encoding="utf-8")' 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" build/NanoChat.apk build/update.json --repo "$GITHUB_REPOSITORY" --clobber
           elif [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then

@@ -111,7 +111,13 @@ async function sendFcm(
       ? "صديق نشر حالة جديدة"
       : event.kind === "story_reply"
         ? "رد على حالتك"
-        : "لديك رسالة جديدة";
+        : event.kind === "bottle_pick"
+          ? "شخص التقط عبوة لك"
+          : event.kind === "bottle_reply"
+            ? "رد جديد على عبوة"
+            : event.kind === "trip_match"
+              ? "وجدنا لك رفيق رحلة"
+              : "لديك رسالة جديدة";
   const peer = String(event.peer_id ?? event.actor_id ?? "");
   const payload = {
     message: {
@@ -241,7 +247,8 @@ async function processPushQueue(env: Env): Promise<void> {
     const disabled = quiet
       || (latest.kind === "message" && (prefs.messages_enabled === false || muted.has(latest.actor_id ?? "")))
       || (latest.kind === "story" && prefs.stories_enabled === false)
-      || (latest.kind === "story_reply" && prefs.story_replies_enabled === false);
+      || (latest.kind === "story_reply" && prefs.story_replies_enabled === false)
+      || (["bottle_pick", "bottle_reply", "trip_match"].includes(latest.kind) && prefs.messages_enabled === false);
     if (disabled) {
       await markEventsProcessed(env, group);
       continue;
@@ -288,7 +295,7 @@ export default {
     }
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405, cors);
-    if (url.pathname === "/health") return json({ service: "nanochat-edge", version: "0.3.44" }, 200, cors);
+    if (url.pathname === "/health") return json({ service: "nanochat-edge", version: "0.3.45" }, 200, cors);
     if (url.pathname !== "/v1/capabilities") return json({ error: "not_found" }, 404, cors);
     const token = request.headers.get("Authorization");
     if (!token?.startsWith("Bearer ")) return json({ error: "unauthorized" }, 401, cors);

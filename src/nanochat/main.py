@@ -522,10 +522,48 @@ class NanoChat:
             self.page.run_task(self._register_push_token, token)
 
     def _on_push_message(self, payload: dict):
+        kind = str(payload.get("kind") or "message")
+        titles = {
+            "bottle_pick": "التقط أحدهم عبوتك",
+            "bottle_reply": "رد جديد على عبوة",
+            "trip_match": "وجدنا لك رفيق رحلة",
+            "story_reply": "رد على حالتك",
+            "contact": "طلب تواصل جديد",
+        }
+        account = self.api.user_id
+        if account:
+            try:
+                self.store.add_notification(account, kind, titles.get(kind, "إشعار جديد"), "افتح NanoChat لعرض التفاصيل")
+            except Exception:
+                pass
         self._sync_wakeup.set()
+
+    async def _open_trip_push(self, peer_id: str):
+        try:
+            await self.refresh_data()
+        except CloudError:
+            pass
+        contact = next((c for c in self.contacts if c["id"] == peer_id), None)
+        if contact:
+            self._open_conversation(contact)
+        else:
+            self.tab = 0
+            if hasattr(self, "nav"):
+                self.nav.selected_index = 0
+            self.render()
 
     def _on_push_opened(self, payload: dict):
         peer_id = str(payload.get("peer_id") or payload.get("actor_id") or "")
+        kind = str(payload.get("kind") or "")
+        if kind == "trip_match" and peer_id and hasattr(self.page, "run_task"):
+            self.page.run_task(self._open_trip_push, peer_id)
+            return
+        if kind in ("bottle_pick", "bottle_reply"):
+            self.tab = 3
+            if hasattr(self, "nav"):
+                self.nav.selected_index = 3
+            self.render()
+            return
         if not peer_id:
             return
         contact = next((c for c in self.contacts if c["id"] == peer_id), None)

@@ -265,6 +265,8 @@ def test_push_control_has_recording_methods():
     assert hasattr(push, "stop_recording")
     assert hasattr(push, "cancel_recording")
     assert hasattr(push, "install_apk")
+    assert hasattr(push, "play_audio")
+    assert hasattr(push, "stop_audio")
 
 
 def test_voice_media_controls_and_duration(tmp_path, monkeypatch):

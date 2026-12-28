@@ -154,6 +154,7 @@ class NanoChat:
         self.search_mode = False
         self.search_query = ""
         self.media_downloading: set[str] = set()
+        self.playing_media_id: str | None = None
         self.chat_filter = "all"
         self.chat_search = ""
         self.recording = False
@@ -990,14 +991,24 @@ class NanoChat:
             return ""
         return f"{total // 60}:{total % 60:02d}"
 
-    def _play_audio(self, path: Path):
-        if hasattr(self.page, "launch_url"):
-            try:
-                self.page.launch_url(path.as_uri())
-                return
-            except Exception:
-                pass
-        self.notice(f"الملف الصوتي محفوظ محلياً: {path.name}")
+    async def _play_audio(self, media_id: str, path: Path):
+        try:
+            result = await self.push.play_audio(str(path))
+            if result != "ok":
+                raise ValueError("تعذر تشغيل الصوت")
+            self.playing_media_id = media_id
+            self.notice("جارٍ تشغيل الرسالة الصوتية")
+            self.render()
+        except Exception:
+            self.notice("تعذر تشغيل الرسالة الصوتية")
+
+    async def _stop_audio(self, _=None):
+        try:
+            await self.push.stop_audio()
+        except Exception:
+            pass
+        self.playing_media_id = None
+        self.render()
 
     async def _start_recording(self, peer: dict):
         async def action():
@@ -1093,12 +1104,24 @@ class NanoChat:
                 ft.Text(f"{max(1, round(size / 1024))} KB", size=10, color="#CBD5E1"),
             ], spacing=6)]
             if cached and cached.exists():
-                def play(_):
-                    self._play_audio(cached)
-                controls.append(ft.Row([
-                    ft.TextButton("تشغيل", icon=ft.Icons.PLAY_ARROW, on_click=play),
-                    ft.Text("محفوظ محلياً", size=10, color="#CBD5E1"),
-                ], spacing=6))
+                if self.playing_media_id == str(media["id"]):
+                    def stop_audio(_):
+                        if hasattr(self.page, "run_task"):
+                            self.page.run_task(self._stop_audio)
+                    controls.append(ft.Row([
+                        ft.TextButton("إيقاف", icon=ft.Icons.STOP, on_click=stop_audio),
+                        ft.Text("قيد التشغيل", size=10, color="#CBD5E1"),
+                    ], spacing=6))
+                else:
+                    def play(_):
+                        if hasattr(self.page, "run_task"):
+                            self.page.run_task(self._play_audio, str(media["id"]), cached)
+                        else:
+                            self.notice("تشغيل الصوت غير متاح في هذه البيئة")
+                    controls.append(ft.Row([
+                        ft.TextButton("تشغيل", icon=ft.Icons.PLAY_ARROW, on_click=play),
+                        ft.Text("محفوظ محلياً", size=10, color="#CBD5E1"),
+                    ], spacing=6))
             elif str(media["id"]) in self.media_downloading:
                 controls.append(ft.Row([
                     ft.ProgressRing(width=16, height=16, stroke_width=2),
@@ -1196,10 +1219,16 @@ class NanoChat:
                 storage_path=storage_path, size_bytes=len(data), content_type=mime,
                 duration_ms=duration_ms,
             )
-            descriptor = json.dumps({
+            media_info = {
                 "kind": "media", "id": media_id, "key": key, "path": storage_path,
                 "name": name, "mime": mime, "size": len(data), "duration_ms": duration_ms,
-            }, ensure_ascii=False)
+            }
+            descriptor = json.dumps(media_info, ensure_ascii=False)
+            if mime.startswith("audio/"):
+                target = self._media_cache_path(media_info)
+                target.write_bytes(data)
+                target.chmod(0o600)
+                self.media_files[media_id] = target
             self.store.queue(account, peer["id"], descriptor)
             self.render()
             await self.api.sync(self.store)

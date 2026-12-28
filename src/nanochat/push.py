@@ -37,6 +37,16 @@ class NanoPush(ft.Control):
     async def cancel_recording(self):
         await self.invoke_method_async("cancel_recording", wait_for_result=False)
 
+    async def play_audio(self, path: str):
+        return await self.invoke_method_async(
+            "play_audio", {"path": str(path)}, wait_for_result=True, wait_timeout=30
+        )
+
+    async def stop_audio(self):
+        return await self.invoke_method_async(
+            "stop_audio", wait_for_result=True, wait_timeout=10
+        )
+
     def _handle_token(self, event):
         token = event.data.strip() if isinstance(event.data, str) else ""
         if token and self._on_token is not None:

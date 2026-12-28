@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flet/flet.dart';
@@ -37,6 +38,7 @@ class _NanoPushControlState extends State<NanoPushControl> {
   static const MethodChannel _updaterChannel =
       MethodChannel('com.nano.nanochat/updater');
   final rec.AudioRecorder _recorder = rec.AudioRecorder();
+  final AudioPlayer _player = AudioPlayer();
   StreamSubscription<String>? _tokenSub;
   StreamSubscription<RemoteMessage>? _messageSub;
   StreamSubscription<RemoteMessage>? _openedSub;
@@ -71,6 +73,17 @@ class _NanoPushControlState extends State<NanoPushControl> {
       }
       if (methodName == "cancel_recording") {
         await _recorder.cancel();
+        return "ok";
+      }
+      if (methodName == "play_audio") {
+        final path = args["path"]?.toString() ?? "";
+        if (path.isEmpty) return "error";
+        await _player.stop();
+        await _player.play(DeviceFileSource(path));
+        return "ok";
+      }
+      if (methodName == "stop_audio") {
+        await _player.stop();
         return "ok";
       }
       return null;
@@ -119,6 +132,7 @@ class _NanoPushControlState extends State<NanoPushControl> {
   @override
   void dispose() {
     _recorder.dispose();
+    _player.dispose();
     _tokenSub?.cancel();
     _messageSub?.cancel();
     _openedSub?.cancel();

@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import flet as ft
 
-from nanochat import __version__, theme, updater
+from nanochat import __version__, backup, theme, updater
 from nanochat.cloud import CloudError, SupabaseAPI
 from nanochat.config import Settings, data_directory
 from nanochat.crypto import Identity
@@ -2975,6 +2975,47 @@ class NanoChat:
         except Exception:
             pass
 
+    def _backup_card(self):
+        password = ft.TextField(
+            label="كلمة مرور النسخة الاحتياطية", password=True,
+            can_reveal_password=True, max_length=128,
+        )
+
+        async def create(_):
+            async def action():
+                value = password.value or ""
+                blob = backup.create_backup(data_directory(), value)
+                folder = data_directory() / "backups"
+                folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+                target = folder / f"nanochat-{datetime.now().strftime('%Y%m%d-%H%M%S')}.nanobak"
+                target.write_bytes(blob)
+                target.chmod(0o600)
+                password.value = ""
+                self.notice(f"حُفظت النسخة الاحتياطية: {target.name}")
+                self.render()
+            await self.perform(action)
+
+        async def restore(_):
+            async def action():
+                folder = data_directory() / "backups"
+                files = sorted(folder.glob("*.nanobak")) if folder.exists() else []
+                if not files:
+                    raise ValueError("لا توجد نسخة احتياطية محفوظة")
+                backup.restore_backup(files[-1].read_bytes(), password.value or "", data_directory())
+                password.value = ""
+                self.notice("استُعيدت النسخة الاحتياطية؛ أعد تشغيل التطبيق")
+            await self.perform(action)
+
+        return self.card(
+            "النسخ الاحتياطي المشفر",
+            "نسخة AES-256-GCM لقاعدة البيانات ومفاتيح الجهاز، محمية بكلمة مرور.",
+            ft.Icons.BACKUP_OUTLINED,
+            [password, ft.Row([
+                ft.FilledTonalButton("إنشاء نسخة", on_click=create),
+                ft.TextButton("استعادة آخر نسخة", on_click=restore),
+            ], spacing=8)],
+        )
+
     def _notification_prefs_card(self):
         prefs = self.notification_prefs
         switches = {
@@ -3233,6 +3274,7 @@ class NanoChat:
             ),
             self._update_card(),
             self._notification_prefs_card(),
+            self._backup_card(),
             ft.Row([
                 ft.TextButton("تسجيل الخروج", on_click=logout),
                 ft.TextButton("إعادة عرض التعريف", on_click=self.restart_onboarding),

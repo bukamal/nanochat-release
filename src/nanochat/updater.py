@@ -96,19 +96,48 @@ def android_release(current: str, *, timeout: float = 20.0, opener=None) -> Upda
         for asset in assets:
             if str(asset.get("name") or "") != name or asset.get("state") != "uploaded":
                 continue
+            download_url = str(asset.get("browser_download_url") or "")
             digest = str(asset.get("digest") or "")
-            if not digest.startswith("sha256:") or len(digest) != 71:
-                raise UpdaterError("ملف APK لا يحتوي بصمة SHA-256")
-            return UpdateInfo(
-                version=version,
-                download_url=str(asset.get("browser_download_url") or ""),
-                sha256=digest.removeprefix("sha256:").lower(),
-                size=int(asset.get("size") or 0),
-                filename="NanoChat.apk",
-                notes=str(release.get("body") or ""),
-                published_at=str(release.get("published_at") or ""),
-                page_url=str(release.get("html_url") or ""),
+            if digest.startswith("sha256:") and len(digest) == 71:
+                return UpdateInfo(
+                    version=version,
+                    download_url=download_url,
+                    sha256=digest.removeprefix("sha256:").lower(),
+                    size=int(asset.get("size") or 0),
+                    filename="NanoChat.apk",
+                    notes=str(release.get("body") or ""),
+                    published_at=str(release.get("published_at") or ""),
+                    page_url=str(release.get("html_url") or ""),
+                )
+            manifest_asset = next(
+                (item for item in assets if str(item.get("name") or "") == "update.json"),
+                None,
             )
+            if manifest_asset is None:
+                raise UpdaterError("ملف APK لا يحتوي بصمة SHA-256")
+            raw_manifest = _fetch(
+                str(manifest_asset.get("browser_download_url") or ""),
+                timeout=timeout,
+                accept="application/json",
+                opener=opener,
+            )
+            try:
+                manifest = json.loads(raw_manifest.decode("utf-8"))
+                sha = str(manifest.get("sha256") or "").strip().lower()
+                if len(sha) != 64:
+                    raise ValueError("bad sha")
+                return UpdateInfo(
+                    version=version,
+                    download_url=download_url,
+                    sha256=sha,
+                    size=int(manifest.get("size") or asset.get("size") or 0),
+                    filename="NanoChat.apk",
+                    notes=str(manifest.get("notes") or release.get("body") or ""),
+                    published_at=str(release.get("published_at") or ""),
+                    page_url=str(release.get("html_url") or ""),
+                )
+            except Exception as exc:
+                raise UpdaterError("ملف التحقق update.json غير صالح") from exc
     raise UpdaterError("لم يُنشر ملف APK لهذا الإصدار بعد")
 
 

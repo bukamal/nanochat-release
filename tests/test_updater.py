@@ -37,6 +37,23 @@ def test_android_release_finds_newer_asset():
     assert info.filename == "NanoChat.apk"
 
 
+def test_android_release_uses_manifest_when_digest_missing():
+    releases = [_release("v0.3.24", [
+        {"name": "NanoChat.apk", "state": "uploaded", "digest": None, "size": 10,
+         "browser_download_url": "https://example/nano.apk"},
+        {"name": "update.json", "state": "uploaded",
+         "browser_download_url": "https://example/update.json"},
+    ])]
+    manifest = json.dumps({"version": "0.3.24", "sha256": "d" * 64, "size": 10}).encode()
+    def opener(request, timeout=20):
+        if "update.json" in request.full_url:
+            return io.BytesIO(manifest)
+        return io.BytesIO(json.dumps(releases).encode())
+    info = updater.android_release("0.3.23", opener=opener)
+    assert info is not None and info.version == "0.3.24"
+    assert info.sha256 == "d" * 64
+
+
 def test_download_and_verify(tmp_path):
     data = b"apk-bytes" * 100
     info = updater.UpdateInfo(

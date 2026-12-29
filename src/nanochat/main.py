@@ -13,7 +13,6 @@ from pathlib import Path
 from uuid import uuid4
 
 import flet as ft
-import flet_webview as fwv
 
 from nanochat import __version__, backup, storage, theme, updater
 from nanochat.cloud import CloudError, SupabaseAPI
@@ -175,6 +174,29 @@ L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png',{{maxZoom:18,
     return "data:text/html;base64," + base64.b64encode(html.encode("utf-8")).decode("ascii")
 
 
+def bottle_media_descriptor(body: str) -> dict | None:
+    try:
+        data = json.loads(body)
+    except (TypeError, ValueError):
+        return None
+    if (
+        isinstance(data, dict) and data.get("kind") == "bottle_media"
+        and data.get("id") and data.get("key") and data.get("path")
+    ):
+        return data
+    return None
+
+
+def bottle_text(body: str) -> str:
+    media = bottle_media_descriptor(body)
+    if media:
+        caption = str(media.get("text") or "").strip()
+        if caption:
+            return caption
+        return "🎙️ رسالة صوتية" if str(media.get("mime", "")).startswith("audio/") else "🖼️ صورة"
+    return str(body or "")
+
+
 def bottle_time_left(created_at: str) -> str:
     try:
         created = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
@@ -234,6 +256,14 @@ class NanoChat:
         self.bottle_region = ""
         self.bottle_topic = ""
         self.bottle_delay_hours = 0
+        self.bottle_image_path: str = ""
+        self.bottle_image_name: str = ""
+        self.bottle_recording = False
+        self.bottle_recording_path = ""
+        self._map_states = {
+            "fly": {"zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0},
+            "ocean": {"zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0},
+        }
         self.trip_waiting = False
         self.trip_mode = "session"
         self._trip_had_session = False
@@ -2572,11 +2602,80 @@ class NanoChat:
             shadow=ft.BoxShadow(blur_radius=12, color="#44000000"),
         )
 
-    def _real_map(self, markers: list[dict], route=None, zoom: int = 2):
-        return fwv.WebView(
-            url=leaflet_url(markers, route, zoom=zoom),
-            width=MAP_WIDTH, height=MAP_HEIGHT, enable_javascript=True, bgcolor="#0C4A6E",
+    def _map_zoom(self, key: str, factor: float):
+        state = self._map_states.setdefault(key, {"zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0})
+        old = state["zoom"]
+        new = max(1.0, min(4.0, old * factor))
+        if new == old:
+            return
+        cx, cy = MAP_WIDTH / 2, MAP_HEIGHT / 2
+        content_x = (cx - state["pan_x"]) / old
+        content_y = (cy - state["pan_y"]) / old
+        state["zoom"] = new
+        state["pan_x"] = cx - content_x * new
+        state["pan_y"] = cy - content_y * new
+        self._clamp_map(key)
+        self.render()
+
+    def _map_pan(self, key: str, dx: float, dy: float):
+        state = self._map_states.setdefault(key, {"zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0})
+        state["pan_x"] += dx
+        state["pan_y"] += dy
+        self._clamp_map(key)
+        self.render()
+
+    def _clamp_map(self, key: str):
+        state = self._map_states[key]
+        zoom = state["zoom"]
+        state["pan_x"] = min(0.0, max(MAP_WIDTH - MAP_WIDTH * zoom, state["pan_x"]))
+        state["pan_y"] = min(0.0, max(MAP_HEIGHT - MAP_HEIGHT * zoom, state["pan_y"]))
+
+    def _map_reset(self, key: str):
+        self._map_states[key] = {"zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0}
+        self.render()
+
+    def _real_map(self, key: str, markers: list[dict], route=None, zoom: int = 2):
+        state = self._map_states.setdefault(key, {"zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0})
+        z = state["zoom"]
+        width, height = MAP_WIDTH * z, MAP_HEIGHT * z
+        layer: list[ft.Control] = [ft.Image(
+            src="world_map.png", width=width, height=height,
+            left=state["pan_x"], top=state["pan_y"], fit=ft.ImageFit.FILL,
+        )]
+        if route and len(route) > 1:
+            for start, end in zip(route, route[1:], strict=False):
+                for step in range(12):
+                    p1 = step / 12
+                    lat = start[0] + (end[0] - start[0]) * p1
+                    lon = start[1] + (end[1] - start[1]) * p1
+                    x = ((lon + 180) / 360) * MAP_WIDTH * z + state["pan_x"]
+                    y = ((90 - lat) / 180) * MAP_HEIGHT * z + state["pan_y"]
+                    layer.append(ft.Container(width=4, height=4, border_radius=2,
+                                              bgcolor="#FBBF24", left=x - 2, top=y - 2))
+        for marker in markers:
+            x = ((float(marker.get("lon", 0)) + 180) / 360) * MAP_WIDTH * z + state["pan_x"]
+            y = ((90 - float(marker.get("lat", 0))) / 180) * MAP_HEIGHT * z + state["pan_y"]
+            label = str(marker.get("label", ""))
+            layer.append(ft.Container(
+                ft.Text("📍", size=15),
+                left=x - 9, top=y - 14, tooltip=label,
+            ))
+        viewport = ft.Container(
+            ft.Stack(controls=layer, width=MAP_WIDTH, height=MAP_HEIGHT),
+            width=MAP_WIDTH, height=MAP_HEIGHT, border_radius=18,
+            clip_behavior=ft.ClipBehavior.HARD_EDGE, bgcolor="#0C4A6E",
+            shadow=ft.BoxShadow(blur_radius=14, color="#22000000"),
         )
+        controls = ft.Row([
+            ft.IconButton(ft.Icons.ADD, tooltip="تكبير", on_click=lambda _: self._map_zoom(key, 1.5)),
+            ft.IconButton(ft.Icons.REMOVE, tooltip="تصغير", on_click=lambda _: self._map_zoom(key, 1 / 1.5)),
+            ft.IconButton(ft.Icons.RESTART_ALT, tooltip="إعادة ضبط", on_click=lambda _: self._map_reset(key)),
+            ft.IconButton(ft.Icons.ARROW_BACK, tooltip="يسار", on_click=lambda _: self._map_pan(key, 70, 0)),
+            ft.IconButton(ft.Icons.ARROW_FORWARD, tooltip="يمين", on_click=lambda _: self._map_pan(key, -70, 0)),
+            ft.IconButton(ft.Icons.KEYBOARD_ARROW_UP, tooltip="أعلى", on_click=lambda _: self._map_pan(key, 0, 50)),
+            ft.IconButton(ft.Icons.KEYBOARD_ARROW_DOWN, tooltip="أسفل", on_click=lambda _: self._map_pan(key, 0, -50)),
+        ], spacing=0, wrap=True, alignment=ft.MainAxisAlignment.CENTER)
+        return ft.Column([viewport, controls], spacing=4, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
 
     def _fly_real_map(self):
         code = (self.profile.get("country_code") or "").upper()
@@ -2586,7 +2685,7 @@ class NanoChat:
             {"lat": start[0], "lon": start[1], "label": f"الانطلاق: {self._country_label()}", "color": "#22C55E"},
             {"lat": dest[0], "lon": dest[1], "label": f"الوجهة: {self.fly_destination}", "color": "#F59E0B"},
         ]
-        return self._real_map(markers, route=[start, dest])
+        return self._real_map("fly", markers, route=[start, dest])
 
     def _ocean_real_map(self):
         markers = []
@@ -2600,18 +2699,18 @@ class NanoChat:
                 markers.append({
                     "lat": base[0] + (index % 3 - 1) * 2.0,
                     "lon": base[1] + (index % 4 - 1.5) * 3.0,
-                    "label": "عبوتك: " + item.get("body", "")[:40], "color": "#F59E0B",
+                    "label": "عبوتك: " + bottle_text(item.get("body", ""))[:40], "color": "#F59E0B",
                 })
         if self.bottle:
             bcode = (self.bottle.get("author_country_code") or self.bottle.get("origin_country_code") or "").upper()
             pos = COUNTRY_COORDS.get(bcode, (base[0] + 5, base[1] + 5))
             markers.append({
                 "lat": pos[0], "lon": pos[1],
-                "label": "رسالة من البحر: " + self.bottle.get("body", "")[:40], "color": "#38BDF8",
+                "label": "رسالة من البحر: " + bottle_text(self.bottle.get("body", ""))[:40], "color": "#38BDF8",
             })
         if not markers:
             markers = [{"lat": base[0], "lon": base[1], "label": "بحرك الهادئ", "color": "#38BDF8"}]
-        return self._real_map(markers, zoom=3)
+        return self._real_map("ocean", markers, zoom=3)
 
     def _fly_map(self):
         departure = city_by_name(self.fly_departure)
@@ -2925,8 +3024,108 @@ class NanoChat:
             alignment=ft.alignment.center,
         )
 
+    async def _upload_bottle_media(
+        self, file_path: str, name: str, caption: str, kind: str,
+        duration_ms: int | None = None, cleanup_source: bool = False,
+    ):
+        account = self.api.user_id
+        if not account:
+            raise ValueError("سجّل الدخول أولاً")
+        if not self.profile.get("country_code"):
+            raise ValueError("اختر دولتك من تبويب حسابي أولاً")
+        try:
+            data = Path(file_path).read_bytes()
+            if not data:
+                raise ValueError("الملف فارغ")
+            if len(data) > MAX_MEDIA_BYTES:
+                raise ValueError("حجم الملف أكبر من 10 ميغابايت")
+            media_id = str(uuid4())
+            blob, key = encrypt_media(data)
+            storage_path = f"{account}/{media_id}.bin"
+            mime = self._media_mime(name)
+            await self.api.upload_media(storage_path, blob)
+            media_info = {
+                "kind": "bottle_media", "text": caption.strip(), "id": media_id,
+                "key": key, "path": storage_path, "name": name, "mime": mime,
+                "size": len(data), "duration_ms": duration_ms,
+            }
+            body = json.dumps(media_info, ensure_ascii=False)
+            bottle_id = await self.api.rpc(
+                "throw_bottle_v3", message_body=body,
+                bottle_language=self.bottle_language,
+                bottle_region=self.bottle_region,
+                bottle_topic=self.bottle_topic,
+                release_hours=self.bottle_delay_hours,
+                bottle_kind=kind, media_id=media_id, storage_path=storage_path,
+                size_bytes=len(data), content_type=mime, duration_ms=duration_ms,
+            )
+            if bottle_id:
+                self.store.save_bottle(account, str(bottle_id), body)
+            self.notice("أُرسلت العبوة المشفرة" if kind == "image" else "أُرسلت العبوة الصوتية المشفرة")
+            self.render()
+        finally:
+            if cleanup_source:
+                Path(file_path).unlink(missing_ok=True)
+
+    def _bottle_file_picked(self, event):
+        files = getattr(event, "files", None) or []
+        if not files:
+            return
+        path = getattr(files[0], "path", "") or ""
+        name = getattr(files[0], "name", "") or (Path(path).name if path else "image.jpg")
+        if not path:
+            self.notice("تعذر قراءة الصورة")
+            return
+        self.bottle_image_path = path
+        self.bottle_image_name = name
+        self.notice("أُرفقت الصورة؛ اضغط «ارمِ عبوة» للإرسال")
+        self.render()
+
+    def _pick_bottle_image(self):
+        picker = ft.FilePicker(on_result=self._bottle_file_picked)
+        if hasattr(self.page, "overlay"):
+            self.page.overlay.append(picker)
+            self.page.update()
+            picker.pick_files(
+                dialog_title="اختر صورة للعبوة",
+                file_type=ft.FilePickerFileType.IMAGE,
+                allow_multiple=False,
+            )
+        else:
+            self.notice("اختيار الصور غير متاح في هذه البيئة")
+
+    async def _toggle_bottle_recording(self):
+        if self.bottle_recording:
+            try:
+                path = await self.push.stop_recording()
+            except Exception as exc:
+                self.bottle_recording = False
+                raise ValueError("تعذر إيقاف التسجيل") from exc
+            self.bottle_recording = False
+            if not path:
+                self.notice("لم يُسجل صوت")
+                self.render()
+                return
+            caption = self.bottle_caption.value if getattr(self, "bottle_caption", None) else ""
+            await self._upload_bottle_media(path, Path(path).name, caption or "", "audio", cleanup_source=True)
+            if getattr(self, "bottle_caption", None):
+                self.bottle_caption.value = ""
+            return
+        folder = data_directory() / "voice"
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = folder / f"bottle-{uuid4()}.m4a"
+        result = await self.push.start_recording(str(path))
+        if result != "true":
+            self.notice("إذن الميكروفون مطلوب لتسجيل عبوة صوتية")
+            return
+        self.bottle_recording = True
+        self.bottle_recording_path = str(path)
+        self.notice("جارٍ تسجيل العبوة الصوتية… اضغط مرة أخرى للإرسال")
+        self.render()
+
     def _ocean_card(self):
         message = ft.TextField(label="رسالة إلى شخص في مكان ما", multiline=True, max_length=1000)
+        self.bottle_caption = message
         language = ft.Dropdown(
             label="لغة العبوة", value=self.bottle_language,
             options=[ft.dropdown.Option("", text="أي لغة")] + [ft.dropdown.Option(item) for item in LANGUAGES],
@@ -2957,8 +3156,6 @@ class NanoChat:
                 if not self.profile.get("country_code"):
                     raise ValueError("اختر دولتك من تبويب حسابي قبل رمي العبوة")
                 body = (message.value or "").strip()
-                if not body:
-                    raise ValueError("اكتب رسالة قبل رمي العبوة")
                 self.bottle_language = language.value or ""
                 self.bottle_region = region.value or ""
                 self.bottle_topic = topic.value or ""
@@ -2966,6 +3163,16 @@ class NanoChat:
                     self.bottle_delay_hours = int(delay.value or "0")
                 except ValueError:
                     self.bottle_delay_hours = 0
+                if self.bottle_image_path:
+                    path, name = self.bottle_image_path, self.bottle_image_name or "image.jpg"
+                    self.bottle_image_path = ""
+                    self.bottle_image_name = ""
+                    await self._upload_bottle_media(path, name, body, "image")
+                    message.value = ""
+                    self.render()
+                    return
+                if not body:
+                    raise ValueError("اكتب رسالة قبل رمي العبوة")
                 try:
                     bottle_id = await self.api.rpc(
                         "throw_bottle_v2", message_body=body,
@@ -3025,8 +3232,22 @@ class NanoChat:
             message,
             ft.Row([language, region], spacing=8),
             ft.Row([topic, delay], spacing=8),
-            ft.Row([ft.FilledButton("ارمِ عبوة", on_click=throw),
-                    ft.OutlinedButton("التقط عبوة", on_click=pick)]),
+            ft.Row([
+                ft.FilledButton("ارمِ عبوة", on_click=throw),
+                ft.OutlinedButton("التقط عبوة", on_click=pick),
+            ]),
+            ft.Row([
+                ft.OutlinedButton(
+                    "صورة مرفقة" if self.bottle_image_path else "إرفاق صورة",
+                    icon=ft.Icons.IMAGE_OUTLINED,
+                    on_click=lambda _: self._pick_bottle_image(),
+                ),
+                ft.OutlinedButton(
+                    "إيقاف وإرسال الصوت" if self.bottle_recording else "تسجيل عبوة صوتية",
+                    icon=ft.Icons.MIC,
+                    on_click=lambda _: self.page.run_task(self._toggle_bottle_recording),
+                ),
+            ], spacing=8, wrap=True),
         ]
         if not self.api.user_id:
             controls.append(ft.TextButton("سجّل الدخول لرمي العبوات والتقاطها", on_click=self.go_account))
@@ -3104,9 +3325,13 @@ class NanoChat:
                 meta.append(f"⏳ {capsule}")
             elif expiry:
                 meta.append(f"⏳ {expiry}")
-            description = selected["body"] + ("\n\n" + " • ".join(meta) if meta else "")
+            media = bottle_media_descriptor(selected["body"])
+            base_text = media.get("text") if media else selected["body"]
+            description = (base_text or "") + ("\n\n" + " • ".join(meta) if meta else "")
             reply_field = ft.TextField(label="اكتب رداً على العبوة", multiline=True, max_length=1000)
             reply_controls: list[ft.Control] = [ft.Row(actions, wrap=True, spacing=6)]
+            if media:
+                reply_controls.extend(self._media_controls(media))
             replies = self.bottle_replies if self._replies_bottle_id == str(selected["id"]) else []
             if replies:
                 reply_controls.append(ft.Text("الردود", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_400))
@@ -3156,7 +3381,7 @@ class NanoChat:
                 else:
                     status_label = "عائمة"
                 rows.append(ft.Row([
-                    ft.Text(country_flag(self.profile.get("country_code", "")) + " " + item["body"][:38] + ("…" if len(item["body"]) > 40 else ""), size=12, expand=True),
+                    ft.Text(country_flag(self.profile.get("country_code", "")) + " " + bottle_text(item["body"])[:38] + ("…" if len(bottle_text(item["body"])) > 40 else ""), size=12, expand=True),
                     ft.Column([
                         ft.Text(status_label, size=10, color=ft.Colors.GREY_400),
                         ft.Text(remaining, size=10, color=ft.Colors.GREY_400),
@@ -3219,8 +3444,9 @@ class NanoChat:
         self._trip_had_session = True
         self.fly_progress = 1.0
         await self.refresh_data()
+        partner_id = partner.get("id") or partner.get("partner_id")
         self.peer = {
-            "id": partner["id"], "nano_id": partner["nano_id"],
+            "id": partner_id, "nano_id": partner["nano_id"],
             "display_name": partner["display_name"],
             "country_code": partner.get("country_code", ""),
             "country_name": partner.get("country_name", ""),

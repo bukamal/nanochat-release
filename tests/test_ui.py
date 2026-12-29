@@ -630,3 +630,16 @@ def test_trip_poll_opens_chat_for_waiting_user(tmp_path, monkeypatch):
     assert app.peer["country_code"] == "EG"
     assert app.tab == 0
     app.store.close()
+
+
+def test_bottle_media_descriptor_and_asset():
+    import json
+    from pathlib import Path
+    from nanochat.main import bottle_media_descriptor, bottle_text
+
+    body = json.dumps({"kind": "bottle_media", "id": "m1", "key": "k", "path": "p",
+                       "mime": "image/jpeg", "text": "غروب"})
+    media = bottle_media_descriptor(body)
+    assert media and media["id"] == "m1"
+    assert bottle_text(body) == "غروب"
+    assert (Path("src/assets/world_map.png")).exists()

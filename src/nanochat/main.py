@@ -2844,8 +2844,7 @@ class NanoChat:
 
         async def start(_):
             async def action():
-                self.fly_departure = _LEGACY_CONTINENTS.get(departure.value or DEFAULT_FLY_CITY,
-                                                            departure.value or DEFAULT_FLY_CITY)
+                self.fly_departure = country_name(country_code) or self.fly_departure
                 self.store.set_setting("fly_departure", self.fly_departure)
                 self.store.set_setting("fly_destination", self.fly_destination)
                 self.trip_language = language.value or "العربية"

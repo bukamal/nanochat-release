@@ -30,6 +30,9 @@ def test_bottle_time_left_labels():
     assert bottle_time_left((now - timedelta(days=8)).isoformat()).startswith("انتهت")
     assert "يوم" in bottle_time_left((now - timedelta(days=1)).isoformat())
     assert "ساعة" in bottle_time_left((now - timedelta(hours=2)).isoformat())
+    from nanochat.main import capsule_time_left
+    assert "يوم" in capsule_time_left((now + timedelta(days=2)).isoformat())
+    assert capsule_time_left((now - timedelta(hours=1)).isoformat()) == ""
 
 
 def test_views_construct_without_cloud_credentials(tmp_path, monkeypatch):

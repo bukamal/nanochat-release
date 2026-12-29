@@ -193,6 +193,22 @@ def bottle_time_left(created_at: str) -> str:
     return f"متبقي {hours} ساعة و{minutes} دقيقة" if hours else f"متبقي {minutes} دقيقة"
 
 
+def capsule_time_left(release_at: str) -> str:
+    try:
+        release = datetime.fromisoformat(str(release_at).replace("Z", "+00:00"))
+        if release.tzinfo is None:
+            release = release.replace(tzinfo=timezone.utc)
+        left = release.timestamp() - datetime.now(timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return ""
+    if left <= 0:
+        return ""
+    hours = max(1, int(left // 3600))
+    if hours >= 24:
+        return f"تُفتح بعد {hours // 24} يوم"
+    return f"تُفتح بعد {hours} ساعة"
+
+
 class NanoChat:
     def __init__(self, page: ft.Page):
         self.page = page
@@ -214,6 +230,10 @@ class NanoChat:
         self._replies_bottle_id = ""
         self.my_bottles_remote: list[dict] = []
         self.trip_history: list[dict] = []
+        self.bottle_language = ""
+        self.bottle_region = ""
+        self.bottle_topic = ""
+        self.bottle_delay_hours = 0
         self.trip_waiting = False
         self.trip_mode = "session"
         self._trip_had_session = False
@@ -2907,6 +2927,30 @@ class NanoChat:
 
     def _ocean_card(self):
         message = ft.TextField(label="رسالة إلى شخص في مكان ما", multiline=True, max_length=1000)
+        language = ft.Dropdown(
+            label="لغة العبوة", value=self.bottle_language,
+            options=[ft.dropdown.Option("", text="أي لغة")] + [ft.dropdown.Option(item) for item in LANGUAGES],
+            expand=True,
+        )
+        region = ft.Dropdown(
+            label="المنطقة", value=self.bottle_region,
+            options=[ft.dropdown.Option("", text="أي منطقة")] + [ft.dropdown.Option(item["name"]) for item in FLY_CONTINENTS],
+            expand=True,
+        )
+        topic = ft.Dropdown(
+            label="الموضوع", value=self.bottle_topic,
+            options=[ft.dropdown.Option("", text="أي موضوع")] + [ft.dropdown.Option(item, text=item or "أي موضوع") for item in INTERESTS],
+            expand=True,
+        )
+        delay = ft.Dropdown(
+            label="نوع الإرسال", value=str(self.bottle_delay_hours),
+            options=[
+                ft.dropdown.Option("0", text="فوري"),
+                ft.dropdown.Option("1", text="كبسولة زمنية: ساعة"),
+                ft.dropdown.Option("24", text="كبسولة زمنية: يوم"),
+                ft.dropdown.Option("168", text="كبسولة زمنية: 7 أيام"),
+            ], expand=True,
+        )
 
         async def throw(_):
             async def action():
@@ -2915,18 +2959,50 @@ class NanoChat:
                 body = (message.value or "").strip()
                 if not body:
                     raise ValueError("اكتب رسالة قبل رمي العبوة")
-                bottle_id = await self.api.rpc("throw_bottle", message_body=body)
+                self.bottle_language = language.value or ""
+                self.bottle_region = region.value or ""
+                self.bottle_topic = topic.value or ""
+                try:
+                    self.bottle_delay_hours = int(delay.value or "0")
+                except ValueError:
+                    self.bottle_delay_hours = 0
+                try:
+                    bottle_id = await self.api.rpc(
+                        "throw_bottle_v2", message_body=body,
+                        bottle_language=self.bottle_language,
+                        bottle_region=self.bottle_region,
+                        bottle_topic=self.bottle_topic,
+                        release_hours=self.bottle_delay_hours,
+                    )
+                except CloudError as exc:
+                    if exc.status != 404:
+                        raise
+                    bottle_id = await self.api.rpc("throw_bottle", message_body=body)
                 account = self.api.user_id
                 if account and bottle_id:
                     self.store.save_bottle(account, str(bottle_id), body)
                 message.value = ""
-                self.notice("أبحرت عبوتك! تنتهي صلاحيتها خلال 7 أيام")
+                self.notice("أبحرت عبوتك! تنتهي صلاحيتها خلال 7 أيام" if not self.bottle_delay_hours
+                            else "أُغلقت الكبسولة الزمنية وستظهر في موعدها")
                 self.render()
             await self.perform(action)
 
         async def pick(_):
             async def action():
-                bottles = await self.api.rpc("pick_bottle")
+                self.bottle_language = language.value or ""
+                self.bottle_region = region.value or ""
+                self.bottle_topic = topic.value or ""
+                try:
+                    bottles = await self.api.rpc(
+                        "pick_bottle_filtered",
+                        bottle_language=self.bottle_language,
+                        bottle_region=self.bottle_region,
+                        bottle_topic=self.bottle_topic,
+                    )
+                except CloudError as exc:
+                    if exc.status != 404:
+                        raise
+                    bottles = await self.api.rpc("pick_bottle")
                 self.bottle = bottles[0] if bottles else None
                 self.ocean_selected = self.bottle
                 if self.bottle:
@@ -2947,6 +3023,8 @@ class NanoChat:
             ft.Text("اضغط على أي عبوة عائمة لقراءتها. الموجات تتحرك، والعبوات تخصك أو وصلت إليك.",
                     size=11),
             message,
+            ft.Row([language, region], spacing=8),
+            ft.Row([topic, delay], spacing=8),
             ft.Row([ft.FilledButton("ارمِ عبوة", on_click=throw),
                     ft.OutlinedButton("التقط عبوة", on_click=pick)]),
         ]
@@ -3017,7 +3095,14 @@ class NanoChat:
                 cname = self.profile.get("country_name") or country_name(code)
                 if cname:
                     meta.append(f"أرسلتها من {country_flag(code)} {cname}")
-            if expiry:
+            tags = [selected.get("language"), selected.get("region"), selected.get("topic")]
+            tags = [tag for tag in tags if tag]
+            if tags:
+                meta.append(" • ".join(tags))
+            capsule = capsule_time_left(selected.get("release_at", ""))
+            if capsule:
+                meta.append(f"⏳ {capsule}")
+            elif expiry:
                 meta.append(f"⏳ {expiry}")
             description = selected["body"] + ("\n\n" + " • ".join(meta) if meta else "")
             reply_field = ft.TextField(label="اكتب رداً على العبوة", multiline=True, max_length=1000)
@@ -3059,7 +3144,10 @@ class NanoChat:
                 remaining = bottle_time_left(item.get("created_at", ""))
                 info = remote.get(str(item["id"]), {})
                 status = info.get("status", "floating")
-                if status == "picked":
+                capsule = capsule_time_left(info.get("release_at", ""))
+                if capsule:
+                    status_label = capsule
+                elif status == "picked":
                     ccode = (info.get("claimed_by_country_code") or "").upper()
                     cname = info.get("claimed_by_country_name") or country_name(ccode)
                     status_label = f"التقطها {country_flag(ccode)} {cname}".strip()
@@ -4009,9 +4097,12 @@ class NanoChat:
             self.stories = await self.api.rpc("story_feed")
             self.blocked = await self.api.rpc("blocked_users")
             try:
-                self.my_bottles_remote = await self.api.rpc("my_bottles") or []
+                self.my_bottles_remote = await self.api.rpc("my_bottles_v2") or []
             except Exception:
-                pass
+                try:
+                    self.my_bottles_remote = await self.api.rpc("my_bottles") or []
+                except Exception:
+                    pass
             try:
                 self.trip_history = await self.api.rpc("trip_history") or []
             except Exception:

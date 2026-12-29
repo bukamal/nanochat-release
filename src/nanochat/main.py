@@ -2802,12 +2802,11 @@ class NanoChat:
         )
 
     def _fly_card(self):
-        map_control = self._fly_map()
         if not self.api.user_id:
             self.content.controls.append(self.card(
                 "✈️ Nano Fly", "سجّل الدخول للانطلاق في رحلة ثقافية بين القارات.",
                 ft.Icons.FLIGHT_TAKEOFF,
-                [map_control, ft.Row([ft.FilledButton("تسجيل الدخول", on_click=self.go_account)],
+                [self._fly_real_map(), ft.Row([ft.FilledButton("تسجيل الدخول", on_click=self.go_account)],
                                      alignment=ft.MainAxisAlignment.CENTER)],
             ))
             return
@@ -2859,9 +2858,8 @@ class NanoChat:
                     return
                 self.trip_waiting = False
                 self._trip_had_session = False
-                self.fly_progress = 0.0
+                self.fly_progress = 1.0
                 self.render()
-                await self._animate_flight()
                 await self._trip_begin()
             await self.perform(action)
 
@@ -2882,10 +2880,8 @@ class NanoChat:
             ft.Text("اختر قارة الوجهة", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_400),
             destination_chips,
             ft.Row([language, interest], spacing=10),
-            ft.Text("خريطة حقيقية تفاعلية", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_400),
+            ft.Text("خريطة العالم التفاعلية", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_400),
             self._fly_real_map(),
-            ft.Text("المسار المتحرك", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_400),
-            map_control,
             ft.Text(f"من {self._country_label()} إلى {self.fly_destination} • لغة التواصل: {self.trip_language} • الدولة فقط دون موقع دقيق",
                     size=11),
             ft.Row([ft.FilledButton("✈️ ابدأ الرحلة", on_click=start),
@@ -3226,8 +3222,7 @@ class NanoChat:
         controls = [
             ft.Text("خريطة المحيط التفاعلية", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.GREY_400),
             self._ocean_real_map(),
-            self._ocean_sea(),
-            ft.Text("اضغط على أي عبوة عائمة لقراءتها. الموجات تتحرك، والعبوات تخصك أو وصلت إليك.",
+            ft.Text("استخدم أزرار التكبير والتحريك لاستكشاف البحر، ثم التقط عبوة أو اخترها من قائمتك.",
                     size=11),
             message,
             ft.Row([language, region], spacing=8),

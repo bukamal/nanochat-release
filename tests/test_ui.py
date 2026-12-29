@@ -160,10 +160,8 @@ def test_fly_map_and_ocean_render_and_animate(tmp_path, monkeypatch):
     app.store.save_bottle("alice", "bottle-1", "رسالة عائمة")
     app.tab = 2
     app.render()
-    assert app._fly_plane is not None
     app.tab = 3
     app.render()
-    assert len(app._wave_controls) == 3
     assert app.store.bottles("alice")[0]["body"] == "رسالة عائمة"
     start = city_by_name(app.fly_departure)
     end = city_by_name(app.fly_destination)
@@ -176,7 +174,7 @@ def test_fly_map_and_ocean_render_and_animate(tmp_path, monkeypatch):
     assert app.fly_destination == app.fly_departure
     app.tab = 2
     app.render()
-    assert app._fly_plane is not None
+    assert app.content.controls
     x, y = bottle_position("bottle-1")
     assert 0 < x < 1 and 0 < y < 1
     assert MAP_WIDTH > 0 and MAP_HEIGHT > 0

@@ -62,6 +62,10 @@ class LocalStore:
                 archived INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
                 PRIMARY KEY(account,peer)
             );
+            CREATE TABLE IF NOT EXISTS pinned_messages (
+                account TEXT NOT NULL, peer TEXT NOT NULL, message_id TEXT NOT NULL,
+                created_at TEXT NOT NULL, PRIMARY KEY(account,peer,message_id)
+            );
             CREATE TABLE IF NOT EXISTS story_views (
                 account TEXT NOT NULL, story_id TEXT NOT NULL, viewed_at TEXT NOT NULL,
                 PRIMARY KEY(account,story_id)
@@ -85,7 +89,7 @@ class LocalStore:
         self._verify_key()
         if self.key_valid:
             self._encrypt_legacy_rows()
-        self.db.execute("PRAGMA user_version=9")
+        self.db.execute("PRAGMA user_version=10")
 
     @staticmethod
     def _load_key(path: Path, key_path: Path | None) -> bytes:
@@ -234,6 +238,10 @@ class LocalStore:
             self.db.execute(
                 "DELETE FROM messages WHERE account=? AND id=?", (account, message_id)
             )
+            self.db.execute(
+                "DELETE FROM pinned_messages WHERE account=? AND message_id=?",
+                (account, message_id),
+            )
 
     def search_messages(self, account: str, query: str, limit: int = 100) -> list[dict]:
         query = query.strip().lower()
@@ -381,6 +389,29 @@ class LocalStore:
                 for row in rows
             }
 
+    def pin_message(self, account: str, peer: str, message_id: str) -> None:
+        with self._lock, self.db:
+            self.db.execute(
+                "INSERT INTO pinned_messages(account,peer,message_id,created_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(account,peer,message_id) DO NOTHING",
+                (account, peer, str(message_id), self.timestamp()),
+            )
+
+    def unpin_message(self, account: str, peer: str, message_id: str) -> None:
+        with self._lock, self.db:
+            self.db.execute(
+                "DELETE FROM pinned_messages WHERE account=? AND peer=? AND message_id=?",
+                (account, peer, str(message_id)),
+            )
+
+    def pinned_message_ids(self, account: str, peer: str) -> set[str]:
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT message_id FROM pinned_messages WHERE account=? AND peer=?",
+                (account, peer),
+            )
+            return {str(row["message_id"]) for row in rows}
+
     def save_draft(self, account: str, peer: str, body: str) -> None:
         body = body.strip()
         with self._lock, self.db:
@@ -473,6 +504,7 @@ class LocalStore:
             self.db.execute("DELETE FROM bottles WHERE account=?", (account,))
             self.db.execute("DELETE FROM drafts WHERE account=?", (account,))
             self.db.execute("DELETE FROM conversation_settings WHERE account=?", (account,))
+            self.db.execute("DELETE FROM pinned_messages WHERE account=?", (account,))
             self.db.execute("DELETE FROM story_views WHERE account=?", (account,))
             self.db.execute("DELETE FROM notifications WHERE account=?", (account,))
 

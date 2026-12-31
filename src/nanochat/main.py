@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import flet as ft
 
-from nanochat import __version__, backup, storage, theme, ui, updater
+from nanochat import __version__, backup, lock, storage, theme, ui, updater
 from nanochat.cloud import CloudError, SupabaseAPI
 from nanochat.config import Settings, data_directory
 from nanochat.countries import country_flag, country_label, country_name, country_options
@@ -370,6 +370,13 @@ class NanoChat:
         self._splash_overlay: ft.Container | None = None
         self._splash_logo: ft.Image | None = None
         self._splash_active = False
+        self.locked = bool(self.store.key_valid and self.store.get_secret("app_lock_hash"))
+        self._lock_overlay: ft.Container | None = None
+        self._lock_input: ft.TextField | None = None
+        self._lock_error_text: ft.Text | None = None
+        self.lock_setup_open = False
+        self.lock_remove = False
+        self.media_gallery_open = False
 
     def _load_fly_prefs(self):
         self.fly_departure = self.store.get_setting("fly_departure", DEFAULT_FLY_CITY)
@@ -473,6 +480,7 @@ class NanoChat:
                 pass
 
         self.onboarding_step = None if self.store.get_setting("onboarding_done") == "1" else 0
+        self.locked = bool(self.store.key_valid and self.store.get_secret("app_lock_hash"))
         self._load_fly_prefs()
 
     async def _secure_startup(self):
@@ -492,6 +500,8 @@ class NanoChat:
                 await asyncio.sleep(remaining)
         finally:
             await self._hide_splash()
+            if self.locked:
+                self._show_lock()
         self.page.run_task(self.sync_loop)
         self.page.run_task(self.ocean_loop)
         self.page.run_task(self.realtime.run)
@@ -550,6 +560,66 @@ class NanoChat:
                 self.page.update()
             except Exception:
                 pass
+
+    def _show_lock(self):
+        if not hasattr(self.page, "overlay") or self._lock_overlay is not None:
+            return
+        self._lock_input = ft.TextField(
+            label="رمز القفل", password=True, keyboard_type=ft.KeyboardType.NUMBER,
+            max_length=8, width=240, text_align=ft.TextAlign.CENTER,
+            border_radius=18, filled=True, autofocus=True, on_submit=self._unlock,
+        )
+        self._lock_error_text = ft.Text("", size=12, color="#FCA5A5")
+        overlay = ft.Container(
+            ft.Column([
+                ft.Container(
+                    ft.Image(src="logo_mark.png", width=96, height=72, fit=ft.ImageFit.CONTAIN),
+                    padding=12, border_radius=24,
+                    bgcolor=ft.Colors.with_opacity(0.14, "white"),
+                ),
+                ft.Text("التطبيق مقفل", size=24, weight=ft.FontWeight.BOLD, color="white"),
+                ft.Text("أدخل رمز القفل لمتابعة محادثاتك", size=12, color="#CBD5E1"),
+                self._lock_input,
+                self._lock_error_text,
+                ft.FilledButton(
+                    "فتح التطبيق", icon=ft.Icons.LOCK_OPEN_OUTLINED,
+                    on_click=self._unlock, width=200,
+                ),
+            ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
+            alignment=ft.alignment.center,
+            gradient=ft.LinearGradient(colors=[theme.DARK, theme.NAVY, theme.DARK]),
+            left=0, top=0, right=0, bottom=0,
+        )
+        self._lock_overlay = overlay
+        self.page.overlay.append(overlay)
+        self.page.update()
+
+    def _unlock(self, _=None):
+        stored = self.store.get_secret("app_lock_hash")
+        pin = (self._lock_input.value or "").strip() if self._lock_input is not None else ""
+        if stored and not lock.verify_pin(pin, stored):
+            if self._lock_error_text is not None:
+                self._lock_error_text.value = "رمز القفل غير صحيح، حاول مرة أخرى"
+            if self._lock_input is not None:
+                self._lock_input.value = ""
+            self.page.update()
+            return
+        self.locked = False
+        overlay = self._lock_overlay
+        self._lock_overlay = None
+        if overlay is not None and hasattr(self.page, "overlay"):
+            try:
+                self.page.overlay.remove(overlay)
+                self.page.update()
+            except Exception:
+                pass
+        self.notice("مرحباً بعودتك إلى NanoChat")
+
+    def _lock_now(self, _=None):
+        if not self.store.get_secret("app_lock_hash"):
+            return
+        self.locked = True
+        self._show_lock()
 
     def start(self):
         p = self.page
@@ -1369,6 +1439,7 @@ class NanoChat:
         self.selected_message_id = None
         self.search_mode = False
         self.search_query = ""
+        self.media_gallery_open = False
         self.render()
         if hasattr(self.page, "run_task"):
             self.page.run_task(self._mark_read, contact["id"])
@@ -2061,6 +2132,8 @@ class NanoChat:
                 message for message in all_messages
                 if query in self._message_text(message["body"]).lower()
             ]
+        pinned_ids = self.store.pinned_message_ids(account, peer["id"]) if account else set()
+        pinned_messages = [message for message in all_messages if message["id"] in pinned_ids]
 
         def messages_scrolled(event):
             self._near_bottom = (event.max_scroll_extent - event.pixels) < 140
@@ -2168,6 +2241,10 @@ class NanoChat:
         def pick_media(_):
             open_picker()
 
+        def toggle_gallery(_):
+            self.media_gallery_open = not self.media_gallery_open
+            self.render()
+
         typing = self.typing_peer_id == peer["id"]
         subtitle = "يكتب الآن…" if typing else "مشفرة من طرف إلى طرف"
         header = ft.Container(
@@ -2193,6 +2270,10 @@ class NanoChat:
                 ft.PopupMenuButton(
                     icon=ft.Icons.MORE_VERT,
                     items=[
+                        ft.PopupMenuItem(
+                            text="معرض الوسائط", icon=ft.Icons.PHOTO_LIBRARY_OUTLINED,
+                            on_click=toggle_gallery,
+                        ),
                         ft.PopupMenuItem(text="إبلاغ عن المستخدم", icon=ft.Icons.FLAG, on_click=toggle_report),
                         ft.PopupMenuItem(text="إزالة الصديق", icon=ft.Icons.PERSON_REMOVE, on_click=unfriend),
                         ft.PopupMenuItem(text="حظر المستخدم", icon=ft.Icons.BLOCK, on_click=block),
@@ -2203,6 +2284,31 @@ class NanoChat:
             bgcolor=ft.Colors.SURFACE,
             border=ft.border.only(bottom=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
         )
+
+        pinned_bar = None
+        if pinned_messages and account:
+            latest_pinned = pinned_messages[-1]
+            pinned_preview = self._message_text(latest_pinned["body"]).replace("\n", " ")
+            if len(pinned_preview) > 70:
+                pinned_preview = pinned_preview[:69] + "…"
+
+            def unpin_latest(_):
+                self.store.unpin_message(account, peer["id"], latest_pinned["id"])
+                self.render()
+
+            pinned_bar = ft.Container(
+                ft.Row([
+                    ft.Icon(ft.Icons.PUSH_PIN, size=16, color=theme.PRIMARY),
+                    ft.Text(f"مثبتة: {pinned_preview}", size=11, expand=True, max_lines=1),
+                    ft.IconButton(
+                        ft.Icons.CLOSE, icon_size=16, tooltip="إلغاء تثبيت الرسالة",
+                        on_click=unpin_latest,
+                    ),
+                ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                padding=ft.padding.only(left=12, right=4, top=2, bottom=2),
+                bgcolor=ft.Colors.with_opacity(0.1, theme.PRIMARY),
+                border=ft.border.only(bottom=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
+            )
 
         self.message_list = ft.ListView(
             controls=bubbles, expand=True, spacing=8,
@@ -2319,9 +2425,25 @@ class NanoChat:
                 self.selected_message_id = None
                 self.render()
 
+            pinned_now = selected["id"] in pinned_ids
+
+            def toggle_pin(_, item=selected):
+                if account:
+                    if item["id"] in pinned_ids:
+                        self.store.unpin_message(account, peer["id"], item["id"])
+                    else:
+                        self.store.pin_message(account, peer["id"], item["id"])
+                self.selected_message_id = None
+                self.render()
+
             composer_children.append(ft.Container(
                 ft.Row([
                     ft.Text(f"رسالة محددة: {selected_preview}", expand=True, size=12, max_lines=1),
+                    ft.IconButton(
+                        ft.Icons.PUSH_PIN if pinned_now else ft.Icons.PUSH_PIN_OUTLINED,
+                        on_click=toggle_pin,
+                        tooltip="إلغاء التثبيت" if pinned_now else "تثبيت الرسالة",
+                    ),
                     ft.IconButton(ft.Icons.REPLY, on_click=start_reply, tooltip="رد"),
                     ft.IconButton(ft.Icons.CONTENT_COPY, on_click=copy_message, tooltip="نسخ"),
                     ft.IconButton(ft.Icons.DELETE_OUTLINE, on_click=delete_message, tooltip="حذف محلياً"),
@@ -2370,7 +2492,60 @@ class NanoChat:
             bgcolor=ft.Colors.SURFACE,
             border=ft.border.only(top=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
         )
+        if self.media_gallery_open:
+            gallery_items: list[ft.Control] = []
+            for message in all_messages:
+                media = self._media_descriptor(message["body"])
+                if not media:
+                    continue
+                gallery_items.append(ft.Container(
+                    ft.Column([
+                        *self._media_controls(media),
+                        ft.Text(self._short_time(message["created_at"]), size=9,
+                                color=ft.Colors.ON_SURFACE_VARIANT),
+                    ], spacing=6),
+                    padding=12, border_radius=18,
+                    bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                    border=ft.border.all(1, ft.Colors.with_opacity(0.28, ft.Colors.OUTLINE_VARIANT)),
+                ))
+
+            def close_gallery(_):
+                self.media_gallery_open = False
+                self.render()
+
+            gallery_panel = ft.Container(
+                ft.Column([
+                    ft.Container(
+                        ft.Row([
+                            ft.IconButton(
+                                ft.Icons.ARROW_BACK, on_click=close_gallery, tooltip="العودة للمحادثة",
+                            ),
+                            ft.Column([
+                                ft.Text("معرض الوسائط", size=18, weight=ft.FontWeight.BOLD),
+                                ft.Text(f"{len(gallery_items)} عنصر مشفّر في هذه المحادثة", size=11,
+                                        color=ft.Colors.ON_SURFACE_VARIANT),
+                            ], spacing=0, expand=True),
+                            ft.Icon(ft.Icons.LOCK_OUTLINE, size=16, color="#22C55E"),
+                        ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        padding=ft.padding.symmetric(horizontal=6, vertical=6),
+                        bgcolor=ft.Colors.SURFACE,
+                    ),
+                    ft.ListView(
+                        controls=gallery_items or [ui.empty_state(
+                            ft.Icons.PHOTO_LIBRARY_OUTLINED, "لا توجد وسائط بعد",
+                            "الصور والتسجيلات الصوتية المشفرة في هذه المحادثة ستظهر هنا.",
+                        )],
+                        expand=True, spacing=10,
+                        padding=ft.padding.symmetric(horizontal=12, vertical=10),
+                    ),
+                ], expand=True, spacing=0),
+                expand=True,
+            )
+            return ft.Column([header, gallery_panel], expand=True, spacing=0)
+
         sections: list[ft.Control] = [header]
+        if pinned_bar is not None:
+            sections.append(pinned_bar)
         if search_bar is not None:
             sections.append(search_bar)
         sections.extend([messages_area, composer_panel])
@@ -2386,6 +2561,7 @@ class NanoChat:
         self.selected_message_id = None
         self.search_mode = False
         self.search_query = ""
+        self.media_gallery_open = False
         self.render()
 
     def show_notes(self, _):
@@ -4396,6 +4572,119 @@ class NanoChat:
     def _country_label(self) -> str:
         return country_label(self.profile.get("country_code", ""))
 
+    def _open_lock_setup(self, _=None):
+        self.lock_setup_open = True
+        self.lock_remove = False
+        self.render()
+
+    def _open_lock_remove(self, _=None):
+        self.lock_setup_open = False
+        self.lock_remove = True
+        self.render()
+
+    def _close_lock_setup(self, _=None):
+        self.lock_setup_open = False
+        self.lock_remove = False
+        self.render()
+
+    def _lock_card(self):
+        stored = self.store.get_secret("app_lock_hash")
+        enabled = bool(stored)
+        if not self.lock_setup_open and not self.lock_remove:
+            actions = [
+                ft.Row([
+                    ui.status_chip(
+                        "مفعّل" if enabled else "غير مفعّل",
+                        "#86EFAC" if enabled else "#CBD5E1",
+                        ft.Icons.LOCK if enabled else ft.Icons.LOCK_OPEN_OUTLINED,
+                    ),
+                    ft.Text("رمز من 4 إلى 8 أرقام يُخزّن كبصمة مشتقة فقط", size=11,
+                            color=ft.Colors.ON_SURFACE_VARIANT, expand=True),
+                ], spacing=8),
+                ft.Row([
+                    ft.FilledTonalButton(
+                        "تغيير الرمز" if enabled else "تعيين رمز القفل",
+                        icon=ft.Icons.PASSWORD_OUTLINED, on_click=self._open_lock_setup,
+                    ),
+                    *([
+                        ft.OutlinedButton(
+                            "اقفل الآن", icon=ft.Icons.LOCK, on_click=self._lock_now,
+                        ),
+                        ft.TextButton(
+                            "إزالة القفل", icon=ft.Icons.LOCK_OPEN_OUTLINED,
+                            on_click=self._open_lock_remove,
+                        ),
+                    ] if enabled else []),
+                ], spacing=8, wrap=True),
+            ]
+            return self.card(
+                "قفل التطبيق", "يطلب الرمز عند فتح التطبيق لحماية محادثاتك المحلية.",
+                ft.Icons.LOCK_PERSON_OUTLINED, actions,
+            )
+        if self.lock_remove:
+            current = ft.TextField(
+                label="الرمز الحالي", password=True, keyboard_type=ft.KeyboardType.NUMBER,
+                max_length=8,
+            )
+
+            async def remove(_):
+                async def action():
+                    if not lock.verify_pin(current.value or "", stored):
+                        raise ValueError("رمز القفل الحالي غير صحيح")
+                    self.store.delete_setting("app_lock_hash")
+                    self.lock_remove = False
+                    self.locked = False
+                    self.notice("أُزيل قفل التطبيق")
+                    self.render()
+                await self.perform(action)
+
+            return self.card(
+                "إزالة قفل التطبيق", "أدخل الرمز الحالي لتأكيد الإزالة.",
+                ft.Icons.LOCK_OPEN_OUTLINED, [
+                    current,
+                    ft.Row([
+                        ft.FilledButton("إزالة القفل", icon=ft.Icons.LOCK_OPEN, on_click=remove),
+                        ft.TextButton("إلغاء", on_click=self._close_lock_setup),
+                    ], spacing=8),
+                ],
+            )
+        current = ft.TextField(
+            label="الرمز الحالي", password=True, keyboard_type=ft.KeyboardType.NUMBER,
+            max_length=8,
+        ) if enabled else None
+        new_pin = ft.TextField(
+            label="رمز جديد (4-8 أرقام)", password=True, keyboard_type=ft.KeyboardType.NUMBER,
+            max_length=8,
+        )
+        confirm = ft.TextField(
+            label="تأكيد الرمز الجديد", password=True, keyboard_type=ft.KeyboardType.NUMBER,
+            max_length=8,
+        )
+
+        async def save(_):
+            async def action():
+                if enabled and not lock.verify_pin((current.value if current else "") or "", stored):
+                    raise ValueError("رمز القفل الحالي غير صحيح")
+                if (new_pin.value or "") != (confirm.value or ""):
+                    raise ValueError("الرمزان الجديدان غير متطابقين")
+                hashed = lock.hash_pin(new_pin.value or "")
+                self.store.set_secret("app_lock_hash", hashed)
+                self.lock_setup_open = False
+                self.locked = False
+                self.notice("فُعّل قفل التطبيق")
+                self.render()
+            await self.perform(action)
+
+        controls = [*([current] if current is not None else []), new_pin, confirm]
+        controls.append(ft.Row([
+            ft.FilledButton("حفظ رمز القفل", icon=ft.Icons.LOCK, on_click=save),
+            ft.TextButton("إلغاء", on_click=self._close_lock_setup),
+        ], spacing=8))
+        return self.card(
+            "تعيين رمز القفل", "اختر رمزاً من 4 إلى 8 أرقام لا تشاركه مع أحد.",
+            ft.Icons.PASSWORD_OUTLINED, controls,
+        )
+
     def account_view(self):
         self.content.controls.append(ft.Container(
             ft.Row([
@@ -4516,6 +4805,7 @@ class NanoChat:
                     ft.Text("الرسائل النصية مشفرة من طرف إلى طرف، ومحتوى SQLite المحلي مشفر بمفتاح الجهاز."),
                 ],
             ),
+            self._lock_card(),
             self.card(
                 "كلمة المرور", "عيّن كلمة مرور للدخول بها لاحقاً؛ يمكن استعادتها برمز البريد.",
                 ft.Icons.KEY, [password, ft.FilledTonalButton("حفظ كلمة المرور", on_click=save_password)],

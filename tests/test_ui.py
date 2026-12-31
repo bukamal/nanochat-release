@@ -69,6 +69,72 @@ def test_design_system_components_and_smart_replies():
     assert isinstance(sheet, ft.BottomSheet)
 
 
+def test_app_lock_overlay_and_pin_setup_render(tmp_path, monkeypatch):
+    import asyncio
+
+    from nanochat import lock
+
+    class LockPage(Page):
+        def __init__(self):
+            super().__init__()
+            self.overlay = []
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    page = LockPage()
+    app = NanoChat(page)
+    app.finish_onboarding()
+    app.store.set_secret("app_lock_hash", lock.hash_pin("1234"))
+    app.locked = True
+    app._show_lock()
+    assert app._lock_overlay in page.overlay
+    app._lock_input.value = "9999"
+    app._unlock()
+    assert app.locked is True
+    assert "غير صحيح" in app._lock_error_text.value
+    app._lock_input.value = "1234"
+    app._unlock()
+    assert app.locked is False
+    assert app._lock_overlay not in page.overlay
+    app.lock_setup_open = True
+    app.tab = 4
+    app.render()
+    assert app.content.controls
+    asyncio.run(app.perform(lambda: None))
+    app.store.close()
+
+
+def test_pinned_messages_and_media_gallery_render(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(Page())
+    app.finish_onboarding()
+    app.api.session = {"user": {"id": "alice"}}
+    app.profile = {"nano_id": 10000000}
+    app.peer = {"id": "bob", "nano_id": 10000001, "display_name": "Bob"}
+    first = app.store.queue("alice", "bob", "رسالة مثبتة")
+    media = json.dumps({
+        "kind": "media", "id": "m1", "key": "k", "path": "p",
+        "name": "photo.jpg", "mime": "image/jpeg", "size": 10,
+    }, ensure_ascii=False)
+    app.store.queue("alice", "bob", media)
+    app.store.pin_message("alice", "bob", first)
+    assert first in app.store.pinned_message_ids("alice", "bob")
+    app.tab = 0
+    app.render()
+    assert app.content.controls
+    app.media_gallery_open = True
+    app.render()
+    assert app.content.controls
+    app.store.unpin_message("alice", "bob", first)
+    assert first not in app.store.pinned_message_ids("alice", "bob")
+    app.store.close()
+
+
 def test_bottle_time_left_labels():
     from datetime import datetime, timedelta, timezone
     from nanochat.main import bottle_time_left

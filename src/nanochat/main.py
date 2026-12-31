@@ -492,11 +492,19 @@ class NanoChat:
             scale=0.96, animate_scale=ft.Animation(900, ft.AnimationCurve.EASE_IN_OUT),
         )
         self._splash_overlay = ft.Container(
-            content=ft.Column([
-                self._splash_logo,
-                ft.Text("NanoChat", size=32, weight=ft.FontWeight.BOLD, color="white"),
-                ft.Text("العالم أقرب مما تتخيل", size=14, color="#CBD5E1"),
-            ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=2),
+            content=ft.Stack([
+                ft.Container(
+                    self._splash_logo, alignment=ft.alignment.center,
+                    left=0, top=0, right=0, bottom=0,
+                ),
+                ft.Container(
+                    ft.Column([
+                        ft.Text("NanoChat", size=32, weight=ft.FontWeight.BOLD, color="white"),
+                        ft.Text("العالم أقرب مما تتخيل", size=14, color="#CBD5E1"),
+                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=2),
+                    left=0, right=0, bottom=42,
+                ),
+            ], expand=True),
             alignment=ft.alignment.center,
             gradient=ft.LinearGradient(colors=[theme.DARK, theme.NAVY, theme.DARK]),
             left=0, top=0, right=0, bottom=0,

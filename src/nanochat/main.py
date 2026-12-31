@@ -300,6 +300,9 @@ class NanoChat:
         self.is_admin = False
         self.show_admin = False
         self.show_notifications = False
+        self.show_search = False
+        self.global_search_query = ""
+        self._background_since = 0.0
         self.admin_reports: list[dict] = []
         self.admin_usage: dict = {}
         self.media_files: dict[str, Path] = {}
@@ -647,6 +650,9 @@ class NanoChat:
                 self._lock_error_text.value = "تعذر تشغيل البصمة؛ استخدم رمز القفل"
                 self.page.update()
 
+    def _set_auto_lock(self, value: bool):
+        self.store.set_setting("app_lock_auto", "1" if value else "0")
+
     async def _toggle_biometric(self, _=None):
         if self.store.get_setting("app_lock_biometric") == "1":
             self.store.delete_setting("app_lock_biometric")
@@ -681,6 +687,7 @@ class NanoChat:
         p.on_disconnect = self.disconnected
         p.on_connect = self.reconnected
         p.on_resized = self.on_resized
+        p.on_app_lifecycle_state_change = self.on_lifecycle
         self.nav = ft.NavigationBar(
             selected_index=0,
             on_change=self.navigate,
@@ -729,6 +736,8 @@ class NanoChat:
                         ft.Text("NanoChat", size=24, weight=ft.FontWeight.BOLD, color="white"),
                         ft.Text("العالم أقرب مما تتخيل", color="#DDE7FF", size=11),
                     ], expand=True, spacing=0),
+                    ft.IconButton(ft.Icons.SEARCH, icon_color="white",
+                                  tooltip="البحث الشامل", on_click=self.open_global_search),
                     ft.IconButton(ft.Icons.ADD_CIRCLE_OUTLINE, icon_color="white",
                                   tooltip="إجراء سريع", on_click=self.open_quick_actions),
                     ft.IconButton(ft.Icons.NOTIFICATIONS_OUTLINED, icon_color="white",
@@ -771,6 +780,24 @@ class NanoChat:
     def reconnected(self, _):
         self.connected = True
         self._sync_wakeup.set()
+
+    def on_lifecycle(self, event):
+        state = getattr(event, "state", None)
+        if state in (ft.AppLifecycleState.PAUSE, ft.AppLifecycleState.HIDE):
+            self._background_since = time.time()
+            return
+        if state != ft.AppLifecycleState.RESUME:
+            return
+        since = self._background_since
+        self._background_since = 0.0
+        if since <= 0 or time.time() - since < 30:
+            return
+        if self.store.get_setting("app_lock_auto", "1") != "1":
+            return
+        if not self.store.get_secret("app_lock_hash"):
+            return
+        self.locked = True
+        self._show_lock()
 
     def on_resized(self, event):
         width = getattr(event, "width", None)
@@ -1041,6 +1068,8 @@ class NanoChat:
 
     def navigate(self, event):
         self.tab = int(event.control.selected_index)
+        self.show_search = False
+        self.show_notifications = False
         self.peer = None
         self.draft = ""
         self.report_mode = False
@@ -1082,6 +1111,8 @@ class NanoChat:
             self.content_container.padding = 16
         if self.onboarding_step is not None:
             self._onboarding_view()
+        elif self.show_search:
+            self._search_view()
         elif self.show_notifications:
             self._notifications_view()
         elif self.tab == 0:
@@ -1151,7 +1182,13 @@ class NanoChat:
             self.page.overlay.append(sheet)
             self.page.update()
 
+    def open_global_search(self, _=None):
+        self.show_search = True
+        self.show_notifications = False
+        self.render()
+
     def open_notifications(self, _):
+        self.show_search = False
         self.show_notifications = True
         account = self.api.user_id
         if account:
@@ -1189,6 +1226,140 @@ class NanoChat:
                 item["title"], item["body"], ft.Icons.NOTIFICATIONS_OUTLINED,
                 [ft.Text(item["created_at"][:16], size=10)],
             ))
+
+    def _search_view(self):
+        def back(_):
+            self.show_search = False
+            self.render()
+
+        field = ft.TextField(
+            value=self.global_search_query,
+            hint_text="ابحث في المحادثات والرسائل والملاحظات والعبوات والحالات",
+            prefix_icon=ft.Icons.SEARCH, expand=True, dense=True, filled=True,
+            fill_color=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            border=ft.InputBorder.NONE, border_radius=22,
+            content_padding=ft.padding.symmetric(horizontal=14, vertical=10),
+        )
+
+        def apply(_):
+            self.global_search_query = field.value or ""
+            self.render()
+
+        def clear(_):
+            self.global_search_query = ""
+            self.render()
+
+        self.content.controls.append(ui.page_header(
+            "البحث الشامل", "كل بياناتك المحلية في مكان واحد",
+            actions=[ft.TextButton("إغلاق", icon=ft.Icons.CLOSE, on_click=back)],
+        ))
+        self.content.controls.append(ft.Container(
+            ft.Row([
+                field,
+                ft.IconButton(ft.Icons.SEARCH, on_click=apply, tooltip="بحث"),
+                *([ft.IconButton(ft.Icons.CLOSE, on_click=clear, tooltip="مسح")] if self.global_search_query else []),
+            ], spacing=4),
+            padding=ft.padding.only(left=12, right=12, bottom=6),
+            bgcolor=ft.Colors.SURFACE,
+        ))
+        query = self.global_search_query.strip()
+        if not query:
+            self.content.controls.append(ui.empty_state(
+                ft.Icons.TRAVEL_EXPLORE_OUTLINED, "ابحث في كل مكان",
+                "اكتب كلمة للبحث في محادثاتك ورسائلك وملاحظاتك وعبواتك وحالاتك دون مغادرة جهازك.",
+            ))
+            return
+        lowered = query.lower()
+        results: list[ft.Control] = []
+        account = self.api.user_id
+        contacts_by_id = {contact["id"]: contact for contact in self.contacts}
+
+        for contact in self.contacts[:60]:
+            haystack = " ".join([
+                str(contact.get("display_name") or ""), str(contact.get("username") or ""),
+                str(contact.get("nano_id") or ""),
+            ]).lower()
+            if lowered in haystack:
+                results.append(self.card(
+                    contact.get("display_name") or "مستخدم",
+                    f"شخص • Nano ID: {contact.get('nano_id', '')}",
+                    ft.Icons.PERSON_SEARCH_OUTLINED,
+                    [ft.TextButton(
+                        "فتح المحادثة",
+                        on_click=lambda _, person=contact: self._open_conversation(person),
+                    )],
+                ))
+        if account:
+            for message in self.store.search_messages(account, query, limit=12):
+                person = contacts_by_id.get(message["peer"])
+                preview = self._message_preview(message["body"]).replace("\n", " ")
+                if len(preview) > 90:
+                    preview = preview[:89] + "…"
+                results.append(self.card(
+                    person.get("display_name") if person else "رسالة",
+                    preview,
+                    ft.Icons.CHAT_BUBBLE_OUTLINE,
+                    [ft.TextButton(
+                        "فتح المحادثة",
+                        on_click=lambda _, item=person: self._open_conversation(item) if item else None,
+                    )],
+                ))
+            for bottle in self.store.bottles(account):
+                body = bottle_text(bottle.get("body", ""))
+                if lowered not in body.lower():
+                    continue
+                if len(body) > 90:
+                    body = body[:89] + "…"
+
+                def open_bottle(_, item=bottle):
+                    self.show_search = False
+                    self.tab = 3
+                    if hasattr(self, "nav"):
+                        self.nav.selected_index = 3
+                    self.ocean_selected = item
+                    self.render()
+
+                results.append(self.card(
+                    "عبوة", body, ft.Icons.WAVES,
+                    [ft.TextButton("عرض في Ocean", on_click=open_bottle)],
+                ))
+        for note in self.store.notes():
+            body = str(note.get("body") or "")
+            if lowered not in body.lower():
+                continue
+            preview = body.replace("\n", " ")
+            if len(preview) > 90:
+                preview = preview[:89] + "…"
+            results.append(self.card(
+                "ملاحظة محفوظة", preview, ft.Icons.BOOKMARK_OUTLINE,
+                [ft.TextButton(
+                    "فتح الملاحظات",
+                    on_click=lambda _: (setattr(self, "show_search", False), self.show_notes(None)),
+                )],
+            ))
+        for story in self.stories:
+            text, _ = self._story_parsed(story)
+            if lowered not in text.lower():
+                continue
+            author_id = str(story.get("author_id") or "")
+            results.append(self.card(
+                str(story.get("display_name") or "حالة"), text[:140], ft.Icons.AUTO_AWESOME,
+                [ft.TextButton(
+                    "عرض الحالة",
+                    on_click=lambda _, author=author_id: (
+                        setattr(self, "show_search", False), self._open_story_viewer(author)
+                    ),
+                )],
+            ))
+            if len(results) >= 50:
+                break
+        if not results:
+            self.content.controls.append(ui.empty_state(
+                ft.Icons.SEARCH_OFF, "لا نتائج",
+                "جرّب كلمة أقصر أو تحقق من الإملاء.",
+            ))
+        else:
+            self.content.controls.extend(results[:50])
 
     def _onboarding_view(self):
         index = max(0, min(self.onboarding_step or 0, len(ONBOARDING_PAGES) - 1))
@@ -1479,6 +1650,8 @@ class NanoChat:
 
     def _open_conversation(self, contact: dict):
         account = self.api.user_id
+        self.show_search = False
+        self.show_notifications = False
         self.peer = contact
         self.draft = self.store.draft(account, contact["id"]) if account else ""
         self.icebreaker = ""
@@ -2734,6 +2907,8 @@ class NanoChat:
         if not group:
             return
         self.story_composer_open = False
+        self.show_search = False
+        self.show_notifications = False
         self.story_author_id = author_id
         self.story_index = 0
         self._story_mark_viewed(group["stories"][0])
@@ -3963,6 +4138,8 @@ class NanoChat:
             self.page.run_task(self._mark_read, partner["id"])
 
     def go_account(self, _):
+        self.show_search = False
+        self.show_notifications = False
         self.tab = 4
         self.nav.selected_index = 4
         self.render()
@@ -4680,6 +4857,11 @@ class NanoChat:
                         on_click=self._toggle_biometric,
                     ),
                 ], spacing=8, wrap=True))
+                actions.append(ft.Switch(
+                    label="قفل تلقائي عند العودة بعد 30 ثانية في الخلفية",
+                    value=self.store.get_setting("app_lock_auto", "1") == "1",
+                    on_change=lambda event: self._set_auto_lock(bool(event.control.value)),
+                ))
             return self.card(
                 "قفل التطبيق", "يطلب الرمز أو البصمة عند فتح التطبيق لحماية محادثاتك المحلية.",
                 ft.Icons.LOCK_PERSON_OUTLINED, actions,

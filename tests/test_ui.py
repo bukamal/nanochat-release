@@ -151,6 +151,41 @@ def test_biometric_unlock_uses_native_bridge(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_global_search_and_auto_lock_lifecycle(tmp_path, monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(Page())
+    app.finish_onboarding()
+    app.api.session = {"user": {"id": "alice"}}
+    app.profile = {"nano_id": 10000000}
+    app.contacts = [{"id": "bob", "nano_id": 10000001, "display_name": "Bob",
+                     "status": "accepted", "incoming": True}]
+    app.store.queue("alice", "bob", "رسالة عن السفر")
+    app.store.save_note("فكرة سفر جديدة")
+    app.store.save_bottle("alice", "b1", "عبوة سفر")
+    app.show_search = True
+    app.global_search_query = "سفر"
+    app.render()
+    assert app.content.controls
+    app.global_search_query = ""
+    app.render()
+    assert app.content.controls
+    app.show_search = False
+    app.render()
+
+    app.store.set_secret("app_lock_hash", "hash-placeholder")
+    app._background_since = time.time() - 60
+    app.on_lifecycle(SimpleNamespace(state=ft.AppLifecycleState.RESUME))
+    assert app.locked is True
+    app._set_auto_lock(False)
+    assert app.store.get_setting("app_lock_auto") == "0"
+    app.store.close()
+
+
 def test_pinned_messages_and_media_gallery_render(tmp_path, monkeypatch):
     import json
 

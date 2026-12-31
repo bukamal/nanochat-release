@@ -186,6 +186,46 @@ def test_global_search_and_auto_lock_lifecycle(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_reactions_and_disappearing_messages(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    app = NanoChat(Page())
+    app.finish_onboarding()
+    app.api.session = {"user": {"id": "alice"}}
+    app.profile = {"nano_id": 10000000}
+    app.peer = {"id": "bob", "nano_id": 10000001, "display_name": "Bob"}
+    target = app.store.queue("alice", "bob", "رسالة")
+    reaction = json.dumps({"kind": "reaction", "target": target, "emoji": "❤️"}, ensure_ascii=False)
+    assert app._reaction_descriptor(reaction)["emoji"] == "❤️"
+    assert app._message_text(reaction) == "تفاعل ❤️"
+    app.store.queue("alice", "bob", reaction)
+    timer = json.dumps({"kind": "timer", "seconds": 60})
+    assert app._timer_descriptor(timer)["seconds"] == 60
+    app.store.queue("alice", "bob", timer)
+    app.tab = 0
+    app.render()
+    assert app.content.controls
+    app.selected_message_id = target
+    app.render()
+    assert app.content.controls
+    app.timer_panel_open = True
+    app.render()
+    assert app.content.controls
+    app.store.set_setting("disappear_alice_bob", "60")
+    old = {
+        "id": "old-message", "body": "قديمة", "state": "received",
+        "created_at": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
+    }
+    visible, seconds = app._sync_disappearing("alice", "bob", [old])
+    assert seconds == 60
+    assert visible == []
+    app.store.close()
+
+
 def test_pinned_messages_and_media_gallery_render(tmp_path, monkeypatch):
     import json
 

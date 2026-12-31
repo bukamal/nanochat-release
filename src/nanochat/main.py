@@ -8,7 +8,7 @@ import os
 import mimetypes
 import random
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -380,6 +380,7 @@ class NanoChat:
         self.lock_setup_open = False
         self.lock_remove = False
         self.media_gallery_open = False
+        self.timer_panel_open = False
 
     def _load_fly_prefs(self):
         self.fly_departure = self.store.get_setting("fly_departure", DEFAULT_FLY_CITY)
@@ -1662,6 +1663,7 @@ class NanoChat:
         self.search_mode = False
         self.search_query = ""
         self.media_gallery_open = False
+        self.timer_panel_open = False
         self.render()
         if hasattr(self.page, "run_task"):
             self.page.run_task(self._mark_read, contact["id"])
@@ -1818,6 +1820,47 @@ class NanoChat:
         return None
 
     @staticmethod
+    def _reaction_descriptor(body: str) -> dict | None:
+        try:
+            data = json.loads(body)
+        except (TypeError, ValueError):
+            return None
+        if (
+            isinstance(data, dict)
+            and data.get("kind") == "reaction"
+            and data.get("target")
+            and isinstance(data.get("emoji"), str)
+            and data["emoji"].strip()
+        ):
+            return data
+        return None
+
+    @staticmethod
+    def _timer_descriptor(body: str) -> dict | None:
+        try:
+            data = json.loads(body)
+        except (TypeError, ValueError):
+            return None
+        if isinstance(data, dict) and data.get("kind") == "timer":
+            try:
+                seconds = int(data.get("seconds", 0))
+            except (TypeError, ValueError):
+                return None
+            if 0 <= seconds <= 604800:
+                return {"kind": "timer", "seconds": seconds}
+        return None
+
+    @staticmethod
+    def _timer_label(seconds: int) -> str:
+        return {
+            0: "متوقف",
+            60: "دقيقة",
+            3600: "ساعة",
+            86400: "يوم",
+            604800: "أسبوع",
+        }.get(int(seconds), "مخصص")
+
+    @staticmethod
     def _media_mime(name: str) -> str:
         guessed = mimetypes.guess_type(name)[0]
         if guessed and guessed != "application/octet-stream":
@@ -1833,6 +1876,12 @@ class NanoChat:
 
     @staticmethod
     def _message_text(body: str) -> str:
+        reaction = NanoChat._reaction_descriptor(body)
+        if reaction:
+            return f"تفاعل {reaction['emoji']}"
+        timer = NanoChat._timer_descriptor(body)
+        if timer:
+            return f"مؤقت الاختفاء: {NanoChat._timer_label(timer['seconds'])}"
         media = NanoChat._media_descriptor(body)
         if media:
             if NanoChat._is_audio_media(media):
@@ -1848,6 +1897,12 @@ class NanoChat:
         reply = NanoChat._reply_descriptor(body)
         if reply:
             return f"↩ {reply['text']}"
+        reaction = NanoChat._reaction_descriptor(body)
+        if reaction:
+            return f"تفاعل {reaction['emoji']}"
+        timer = NanoChat._timer_descriptor(body)
+        if timer:
+            return f"مؤقت الاختفاء: {NanoChat._timer_label(timer['seconds'])}"
         return NanoChat._message_text(body)
 
     @staticmethod
@@ -2225,6 +2280,20 @@ class NanoChat:
     def _message_bubbles(self, messages: list[dict], all_messages: list[dict],
                          unread: int = 0, query: str = "") -> list[ft.Control]:
         reply_lookup = {message["id"]: message for message in all_messages}
+        reaction_map: dict[str, dict[str, int]] = {}
+        for candidate in all_messages:
+            reaction = self._reaction_descriptor(candidate["body"])
+            if not reaction:
+                continue
+            target = str(reaction["target"])
+            emoji = str(reaction["emoji"])
+            counts = reaction_map.setdefault(target, {})
+            counts[emoji] = counts.get(emoji, 0) + 1
+        messages = [
+            message for message in messages
+            if not self._reaction_descriptor(message["body"])
+            and not self._timer_descriptor(message["body"])
+        ]
         bubbles: list[ft.Control] = []
         if self.icebreaker:
             bubbles.append(self.card("كسر الجليد", self.icebreaker, ft.Icons.LIGHTBULB_OUTLINE))
@@ -2290,6 +2359,19 @@ class NanoChat:
             next_message = messages[index + 1] if index + 1 < len(messages) else None
             show_meta = not (next_message and self._same_group(message, next_message))
             content = [*body_controls]
+            reaction_counts = reaction_map.get(message["id"])
+            if reaction_counts:
+                content.append(ft.Row([
+                    ft.Container(
+                        ft.Text(f"{emoji} {count}", size=11, color="white",
+                                weight=ft.FontWeight.W_600),
+                        padding=ft.padding.symmetric(horizontal=8, vertical=3),
+                        border_radius=12,
+                        bgcolor=ft.Colors.with_opacity(0.22, "white"),
+                        border=ft.border.all(1, ft.Colors.with_opacity(0.25, "white")),
+                    )
+                    for emoji, count in reaction_counts.items()
+                ], spacing=4, wrap=True))
             if show_meta:
                 content.append(self._message_meta(message))
             outgoing = bool(message["outgoing"])
@@ -2320,6 +2402,83 @@ class NanoChat:
             self.content_container.padding = 0
         self.content.controls.append(self._conversation_layout(self.peer))
 
+    def _disappearing_key(self, account: str, peer: str) -> str:
+        return f"disappear_{account}_{peer}"
+
+    def _sync_disappearing(self, account: str, peer: str, messages: list[dict]) -> tuple[list[dict], int]:
+        key = self._disappearing_key(account, peer)
+        try:
+            seconds = int(self.store.get_setting(key, "0") or 0)
+        except ValueError:
+            seconds = 0
+        latest = None
+        visible: list[dict] = []
+        for message in messages:
+            timer = self._timer_descriptor(message["body"])
+            if timer:
+                latest = int(timer["seconds"])
+                if str(message.get("state")) in ("sent", "received"):
+                    self.store.delete_message(account, message["id"])
+                continue
+            visible.append(message)
+        if latest is not None:
+            seconds = latest
+            if seconds > 0:
+                self.store.set_setting(key, str(seconds))
+            else:
+                self.store.delete_setting(key)
+        if seconds > 0:
+            cutoff = datetime.now(timezone.utc) - timedelta(seconds=seconds)
+            kept: list[dict] = []
+            for message in visible:
+                try:
+                    created = datetime.fromisoformat(str(message["created_at"]).replace("Z", "+00:00"))
+                    if created.tzinfo is None:
+                        created = created.replace(tzinfo=timezone.utc)
+                except (TypeError, ValueError):
+                    kept.append(message)
+                    continue
+                if created < cutoff:
+                    self.store.delete_message(account, message["id"])
+                else:
+                    kept.append(message)
+            visible = kept
+        return visible, seconds
+
+    async def _send_reaction(self, peer: dict, target_id: str, emoji: str):
+        account = self.api.user_id
+        if not account:
+            raise ValueError("سجّل الدخول أولاً")
+        body = json.dumps({
+            "kind": "reaction", "target": str(target_id), "emoji": str(emoji),
+        }, ensure_ascii=False)
+        self.store.queue(account, peer["id"], body)
+        self.selected_message_id = None
+        if not self._refresh_conversation_messages():
+            self.render()
+        await self.api.sync(self.store)
+        if not self._refresh_conversation_messages():
+            self.render()
+
+    async def _set_disappearing(self, peer: dict, seconds: int):
+        async def action():
+            account = self.api.user_id
+            if not account:
+                raise ValueError("سجّل الدخول أولاً")
+            key = self._disappearing_key(account, peer["id"])
+            if seconds > 0:
+                self.store.set_setting(key, str(seconds))
+            else:
+                self.store.delete_setting(key)
+            body = json.dumps({"kind": "timer", "seconds": int(seconds)}, ensure_ascii=False)
+            self.store.queue(account, peer["id"], body)
+            self.timer_panel_open = False
+            self.render()
+            await self.api.sync(self.store)
+            if not self._refresh_conversation_messages():
+                self.render()
+        await self.perform(action)
+
     def _refresh_conversation_messages(self) -> bool:
         if not self.peer or self.message_list is None:
             return False
@@ -2327,6 +2486,8 @@ class NanoChat:
         if account:
             self.store.mark_seen(account, self.peer["id"])
         all_messages = self.store.conversation(account, self.peer["id"]) if account else []
+        if account:
+            all_messages, _ = self._sync_disappearing(account, self.peer["id"], all_messages)
         query = self.search_query.strip().lower()
         messages = all_messages
         if query:
@@ -2347,6 +2508,9 @@ class NanoChat:
         if account:
             self.store.mark_seen(account, peer["id"])
         all_messages = self.store.conversation(account, peer["id"]) if account else []
+        disappear_seconds = 0
+        if account:
+            all_messages, disappear_seconds = self._sync_disappearing(account, peer["id"], all_messages)
         query = self.search_query.strip().lower()
         messages = all_messages
         if query:
@@ -2467,8 +2631,13 @@ class NanoChat:
             self.media_gallery_open = not self.media_gallery_open
             self.render()
 
+        def toggle_timer(_):
+            self.timer_panel_open = not self.timer_panel_open
+            self.render()
+
         typing = self.typing_peer_id == peer["id"]
-        subtitle = "يكتب الآن…" if typing else "مشفرة من طرف إلى طرف"
+        timer_note = f" • تختفي بعد {self._timer_label(disappear_seconds)}" if disappear_seconds else ""
+        subtitle = "يكتب الآن…" if typing else f"مشفرة من طرف إلى طرف{timer_note}"
         header = ft.Container(
             ft.Row([
                 ft.IconButton(ft.Icons.ARROW_BACK, on_click=self.back_chats, tooltip="العودة"),
@@ -2489,6 +2658,11 @@ class NanoChat:
                     ], spacing=4, tight=True),
                 ], expand=True, spacing=1),
                 ft.IconButton(ft.Icons.SEARCH, on_click=self._toggle_search, tooltip="بحث في المحادثة"),
+                ft.IconButton(
+                    ft.Icons.TIMER_OUTLINED, on_click=toggle_timer,
+                    icon_color=ui.WARNING if disappear_seconds else None,
+                    tooltip="مؤقت الاختفاء",
+                ),
                 ft.PopupMenuButton(
                     icon=ft.Icons.MORE_VERT,
                     items=[
@@ -2529,6 +2703,39 @@ class NanoChat:
                 ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                 padding=ft.padding.only(left=12, right=4, top=2, bottom=2),
                 bgcolor=ft.Colors.with_opacity(0.1, theme.PRIMARY),
+                border=ft.border.only(bottom=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
+            )
+
+        timer_bar = None
+        if self.timer_panel_open:
+            def timer_choice(value):
+                async def handler(_):
+                    await self._set_disappearing(peer, value)
+                return handler
+
+            timer_bar = ft.Container(
+                ft.Column([
+                    ft.Row([
+                        ft.Icon(ft.Icons.TIMER_OUTLINED, size=18, color=ui.WARNING),
+                        ft.Text("مؤقت الاختفاء", size=13, weight=ft.FontWeight.BOLD, expand=True),
+                        ft.TextButton("إغلاق", on_click=toggle_timer),
+                    ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    ft.Text("تُحذف الرسائل الجديدة تلقائياً بعد المدة المختارة لدى الطرفين.",
+                            size=11, color=ft.Colors.ON_SURFACE_VARIANT),
+                    ft.Row([
+                        ui.pill(
+                            label, active=disappear_seconds == seconds,
+                            icon=ft.Icons.TIMER_OUTLINED if seconds else ft.Icons.TIMER_OFF_OUTLINED,
+                            on_click=timer_choice(seconds), accent=ui.WARNING,
+                        )
+                        for seconds, label in [
+                            (0, "إيقاف"), (60, "دقيقة"), (3600, "ساعة"),
+                            (86400, "يوم"), (604800, "أسبوع"),
+                        ]
+                    ], spacing=6, scroll=ft.ScrollMode.AUTO),
+                ], spacing=8),
+                padding=ft.padding.symmetric(horizontal=12, vertical=10),
+                bgcolor=ft.Colors.SURFACE,
                 border=ft.border.only(bottom=ft.BorderSide(1, ft.Colors.OUTLINE_VARIANT)),
             )
 
@@ -2658,19 +2865,35 @@ class NanoChat:
                 self.selected_message_id = None
                 self.render()
 
+            def make_reaction(emoji, item=selected):
+                async def handler(_):
+                    async def action():
+                        await self._send_reaction(peer, item["id"], emoji)
+                    await self.perform(action)
+                return handler
+
             composer_children.append(ft.Container(
-                ft.Row([
-                    ft.Text(f"رسالة محددة: {selected_preview}", expand=True, size=12, max_lines=1),
-                    ft.IconButton(
-                        ft.Icons.PUSH_PIN if pinned_now else ft.Icons.PUSH_PIN_OUTLINED,
-                        on_click=toggle_pin,
-                        tooltip="إلغاء التثبيت" if pinned_now else "تثبيت الرسالة",
-                    ),
-                    ft.IconButton(ft.Icons.REPLY, on_click=start_reply, tooltip="رد"),
-                    ft.IconButton(ft.Icons.CONTENT_COPY, on_click=copy_message, tooltip="نسخ"),
-                    ft.IconButton(ft.Icons.DELETE_OUTLINE, on_click=delete_message, tooltip="حذف محلياً"),
-                    ft.IconButton(ft.Icons.CLOSE, on_click=cancel_select, tooltip="إلغاء"),
-                ], spacing=2),
+                ft.Column([
+                    ft.Row([
+                        ft.Text(f"رسالة محددة: {selected_preview}", expand=True, size=12, max_lines=1),
+                        ft.IconButton(
+                            ft.Icons.PUSH_PIN if pinned_now else ft.Icons.PUSH_PIN_OUTLINED,
+                            on_click=toggle_pin,
+                            tooltip="إلغاء التثبيت" if pinned_now else "تثبيت الرسالة",
+                        ),
+                        ft.IconButton(ft.Icons.REPLY, on_click=start_reply, tooltip="رد"),
+                        ft.IconButton(ft.Icons.CONTENT_COPY, on_click=copy_message, tooltip="نسخ"),
+                        ft.IconButton(ft.Icons.DELETE_OUTLINE, on_click=delete_message, tooltip="حذف محلياً"),
+                        ft.IconButton(ft.Icons.CLOSE, on_click=cancel_select, tooltip="إلغاء"),
+                    ], spacing=2),
+                    ft.Row([
+                        ft.Text("تفاعل سريع", size=10, color=ft.Colors.ON_SURFACE_VARIANT),
+                        *[
+                            ft.TextButton(emoji, on_click=make_reaction(emoji))
+                            for emoji in ("❤️", "😂", "👍", "🔥", "😮")
+                        ],
+                    ], spacing=2, wrap=True),
+                ], spacing=2, tight=True),
                 padding=8, bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST, border_radius=14,
             ))
         if self.reply_to:
@@ -2766,6 +2989,8 @@ class NanoChat:
             return ft.Column([header, gallery_panel], expand=True, spacing=0)
 
         sections: list[ft.Control] = [header]
+        if timer_bar is not None:
+            sections.append(timer_bar)
         if pinned_bar is not None:
             sections.append(pinned_bar)
         if search_bar is not None:
@@ -2784,6 +3009,7 @@ class NanoChat:
         self.search_mode = False
         self.search_query = ""
         self.media_gallery_open = False
+        self.timer_panel_open = False
         self.render()
 
     def show_notes(self, _):

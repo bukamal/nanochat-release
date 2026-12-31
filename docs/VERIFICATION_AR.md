@@ -1,4 +1,6 @@
-# التحقق من الإصدار 0.4.2
+# التحقق من الإصدار 0.4.3
+
+- صُحّح جسر Dart لقيمة `biometric_available` (إرجاع `"true"`/`"false"` بدل `bool`) بعد فشل بناء `v0.4.2` في خطوة `compileFlutterBuildRelease`، وأُعيد بناء APK بنجاح.
 
 - أُضيف فتح التطبيق بالبصمة عبر جسر Flutter/native باستخدام Android BiometricPrompt في `BiometricActivity`، مع توفر البصمة وتفعيلها من بطاقة قفل التطبيق، والرجوع إلى رمز PIN عند الإلغاء أو عدم التوفر.
 - نجحت اختبارات `pytest`: 70 اختباراً مع نجاح `ruff` و`npm run check` وبناء APK بالإضافة الأصلية المحدّثة.

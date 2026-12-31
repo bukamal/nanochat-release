@@ -45,9 +45,10 @@ class NanoPush(ft.Control):
         )
 
     async def biometric_available(self):
-        return await self.invoke_method_async(
+        value = await self.invoke_method_async(
             "biometric_available", wait_for_result=True, wait_timeout=15
         )
+        return value is True or value == "true"
 
     async def biometric_authenticate(self):
         return await self.invoke_method_async(

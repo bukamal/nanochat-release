@@ -22,6 +22,36 @@ class Page:
             handler.close()
 
 
+def test_splash_overlay_pulses_and_hides(tmp_path, monkeypatch):
+    import asyncio
+
+    class OverlayPage(Page):
+        def __init__(self):
+            super().__init__()
+            self.overlay = []
+            self.tasks = []
+
+        def run_task(self, handler, *args, **kwargs):
+            self.tasks.append(getattr(handler, "__name__", ""))
+            if hasattr(handler, "close"):
+                handler.close()
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    page = OverlayPage()
+    app = NanoChat(page)
+    app.start()
+    assert app._splash_overlay in page.overlay
+    assert app._splash_active
+    assert "_splash_pulse" in page.tasks
+    asyncio.run(app._hide_splash())
+    assert app._splash_overlay is None
+    assert not app._splash_active
+    assert app._splash_overlay not in page.overlay
+    app.store.close()
+
+
 def test_bottle_time_left_labels():
     from datetime import datetime, timedelta, timezone
     from nanochat.main import bottle_time_left

@@ -26,11 +26,11 @@ from nanochat.realtime import RealtimeClient
 
 INTERESTS = ["", "سفر", "تقنية", "رياضة", "موسيقى", "قراءة", "ألعاب", "لغات", "فن", "طبخ"]
 STORY_BACKGROUNDS = [
-    ["#0F766E", "#2563EB"],
-    ["#7C3AED", "#DB2777"],
-    ["#F59E0B", "#DC2626"],
-    ["#0F172A", "#334155"],
-    ["#0EA5E9", "#14B8A6"],
+    ["#3B82F6", "#8B5CF6"],
+    ["#1D4ED8", "#38BDF8"],
+    ["#060B1F", "#3B82F6"],
+    ["#6D28D9", "#EC4899"],
+    ["#0284C7", "#8B5CF6"],
 ]
 LANGUAGES = ["العربية", "الإنجليزية", "الفرنسية", "التركية", "الإسبانية", "الألمانية"]
 ICEBREAKERS = [
@@ -355,6 +355,9 @@ class NanoChat:
         self.connected = True
         self.status = ft.Text("", size=12)
         self.content = ft.Column(expand=True, scroll=ft.ScrollMode.AUTO)
+        self._splash_overlay: ft.Container | None = None
+        self._splash_logo: ft.Image | None = None
+        self._splash_active = False
 
     def _load_fly_prefs(self):
         self.fly_departure = self.store.get_setting("fly_departure", DEFAULT_FLY_CITY)
@@ -461,12 +464,72 @@ class NanoChat:
         self._load_fly_prefs()
 
     async def _secure_startup(self):
-        await self._init_local_state()
-        self.render()
-        self.page.run_task(self.restore_session)
+        started = time.monotonic()
+        try:
+            await self._init_local_state()
+            self.render()
+            try:
+                await asyncio.wait_for(self.restore_session(), timeout=8)
+            except asyncio.TimeoutError:
+                if hasattr(self.page, "run_task"):
+                    self.page.run_task(self.restore_session)
+            except Exception:
+                pass
+            remaining = 0.9 - (time.monotonic() - started)
+            if remaining > 0:
+                await asyncio.sleep(remaining)
+        finally:
+            await self._hide_splash()
         self.page.run_task(self.sync_loop)
         self.page.run_task(self.ocean_loop)
         self.page.run_task(self.realtime.run)
+
+    def _show_splash(self):
+        if not hasattr(self.page, "overlay"):
+            return
+        self._splash_logo = ft.Image(
+            src="splash_logo.png", width=300, height=300, fit=ft.ImageFit.CONTAIN,
+            scale=0.96, animate_scale=ft.Animation(900, ft.AnimationCurve.EASE_IN_OUT),
+        )
+        self._splash_overlay = ft.Container(
+            content=ft.Column([
+                self._splash_logo,
+                ft.Text("NanoChat", size=32, weight=ft.FontWeight.BOLD, color="white"),
+                ft.Text("العالم أقرب مما تتخيل", size=14, color="#CBD5E1"),
+            ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=2),
+            alignment=ft.alignment.center,
+            gradient=ft.LinearGradient(colors=[theme.DARK, theme.NAVY, theme.DARK]),
+            left=0, top=0, right=0, bottom=0,
+        )
+        self._splash_active = True
+        self.page.overlay.append(self._splash_overlay)
+        self.page.update()
+        if hasattr(self.page, "run_task"):
+            self.page.run_task(self._splash_pulse)
+
+    async def _splash_pulse(self):
+        grown = False
+        while self._splash_active and self._splash_logo is not None:
+            grown = not grown
+            self._splash_logo.scale = 1.05 if grown else 0.96
+            try:
+                self.page.update()
+            except Exception:
+                return
+            await asyncio.sleep(0.95)
+
+    async def _hide_splash(self):
+        self._splash_active = False
+        overlay = self._splash_overlay
+        if overlay is None:
+            return
+        self._splash_overlay = None
+        if hasattr(self.page, "overlay"):
+            try:
+                self.page.overlay.remove(overlay)
+                self.page.update()
+            except Exception:
+                pass
 
     def start(self):
         p = self.page
@@ -499,7 +562,7 @@ class NanoChat:
         header = ft.Container(
             content=ft.Column([
                 ft.Row([
-                    ft.Image(src="logo.png", width=44, height=44, fit=ft.ImageFit.CONTAIN),
+                    ft.Image(src="logo_mark.png", width=54, height=40, fit=ft.ImageFit.CONTAIN),
                     ft.Column([ft.Text("NanoChat", size=26, weight=ft.FontWeight.BOLD, color="white"),
                                ft.Text("العالم أقرب مما تتخيل", color="white", size=12)], expand=True),
                     ft.IconButton(ft.Icons.NOTIFICATIONS_OUTLINED, icon_color="white",
@@ -523,6 +586,7 @@ class NanoChat:
             ft.Container(self.status, padding=ft.padding.symmetric(horizontal=20, vertical=6)),
             self.content_container, self.nav,
         ], spacing=0, expand=True), expand=True))
+        self._show_splash()
         self.render()
         if hasattr(p, "run_task"):
             p.run_task(self._secure_startup)

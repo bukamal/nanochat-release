@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nanochat"
-version = "0.3.49"
+version = "0.3.50"
 description = "Local-first NanoChat client with Supabase and Cloudflare"
 requires-python = ">=3.11"
 dependencies = ["flet==0.28.3", "httpx>=0.28,<0.29", "cryptography>=42,<49", "websockets>=13,<16"]
@@ -41,14 +41,14 @@ path = "src"
 module = "main"
 
 [tool.flet.splash]
-color = "#F0FDFA"
-dark_color = "#0B1220"
+color = "#010725"
+dark_color = "#010725"
 android = true
 ios = true
 web = true
 
 [tool.flet.android]
-adaptive_icon_background = "#F0FDFA"
+adaptive_icon_background = "#010725"
 min_sdk_version = 23
 dependencies = ["flet-nanochat-push==0.1.0"]
 

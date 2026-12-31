@@ -52,6 +52,23 @@ def test_splash_overlay_pulses_and_hides(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_design_system_components_and_smart_replies():
+    from nanochat import theme, ui
+    from nanochat.main import smart_replies
+
+    assert smart_replies("كيف حالك؟") == ["نعم", "لا", "سأفكر في الأمر"]
+    assert smart_replies("شكراً جزيلاً")[0] == "العفو"
+    assert smart_replies("رسالة عادية") == ["شكراً", "رائع", "كيف حالك؟"]
+    assert isinstance(ui.card("عنوان", "وصف", ft.Icons.INFO, []), ft.Control)
+    assert isinstance(ui.pill("فلتر", active=True), ft.Control)
+    assert isinstance(ui.empty_state(ft.Icons.CHAT, "فارغ", "لا شيء"), ft.Control)
+    assert isinstance(ui.brief_card([("x", 1, ft.Icons.CHAT, theme.PRIMARY)]), ft.Control)
+    sheet = ui.quick_action_sheet([
+        (ft.Icons.CHAT, "محادثة", "وصف", lambda _: None, theme.PRIMARY),
+    ])
+    assert isinstance(sheet, ft.BottomSheet)
+
+
 def test_bottle_time_left_labels():
     from datetime import datetime, timedelta, timezone
     from nanochat.main import bottle_time_left

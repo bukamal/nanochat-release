@@ -1,0 +1,27 @@
+"""Design tokens shared by every NanoChat screen."""
+
+from nanochat import theme
+
+SPACE_XS = 4
+SPACE_SM = 8
+SPACE_MD = 12
+SPACE_LG = 16
+SPACE_XL = 24
+
+RADIUS_SM = 12
+RADIUS_MD = 16
+RADIUS_LG = 22
+RADIUS_XL = 28
+
+DURATION_FAST = 160
+DURATION_BASE = 240
+DURATION_SLOW = 900
+
+SUCCESS = "#22C55E"
+WARNING = "#F59E0B"
+DANGER = "#EF4444"
+MUTED = "#94A3B8"
+
+GRADIENT_BRAND = [theme.PRIMARY, theme.BLUE, theme.PURPLE]
+GRADIENT_HERO = [theme.NAVY, theme.PRIMARY, theme.PURPLE]
+GRADIENT_SURFACE = [theme.PRIMARY, theme.PURPLE]

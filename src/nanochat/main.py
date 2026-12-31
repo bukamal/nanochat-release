@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import flet as ft
 
-from nanochat import __version__, backup, storage, theme, updater
+from nanochat import __version__, backup, storage, theme, ui, updater
 from nanochat.cloud import CloudError, SupabaseAPI
 from nanochat.config import Settings, data_directory
 from nanochat.countries import country_flag, country_label, country_name, country_options
@@ -41,6 +41,18 @@ ICEBREAKERS = [
     "ما أفضل مكان زرته في حياتك؟",
     "ما الكتاب أو الفيلم الذي غيّر نظرتك للحياة؟",
 ]
+
+
+def smart_replies(body: str) -> list[str]:
+    """Local, privacy-preserving quick reply suggestions."""
+    text = str(body or "").strip().lower()
+    if "?" in text or "؟" in text:
+        return ["نعم", "لا", "سأفكر في الأمر"]
+    if any(word in text for word in ("شكر", "thanks", "thank")):
+        return ["العفو", "على الرحب", "سعيد بذلك"]
+    if any(word in text for word in ("مبروك", "congrat")):
+        return ["شكراً لك", "لطف منك", "أقدّر ذلك"]
+    return ["شكراً", "رائع", "كيف حالك؟"]
 SESSION_FILE = "session.json"
 AUDIO_EXTENSIONS = {
     ".m4a": "audio/mp4", ".aac": "audio/aac", ".mp3": "audio/mpeg",
@@ -553,12 +565,31 @@ class NanoChat:
         self.nav = ft.NavigationBar(
             selected_index=0,
             on_change=self.navigate,
+            bgcolor=ft.Colors.SURFACE,
+            indicator_color=ft.Colors.with_opacity(0.16, theme.PRIMARY),
+            elevation=0,
+            height=68,
             destinations=[
-                ft.NavigationBarDestination(icon=ft.Icons.CHAT_BUBBLE_OUTLINE, label="المحادثات"),
-                ft.NavigationBarDestination(icon=ft.Icons.AUTO_AWESOME, label="الحالات"),
-                ft.NavigationBarDestination(icon=ft.Icons.FLIGHT_TAKEOFF, label="Fly"),
-                ft.NavigationBarDestination(icon=ft.Icons.WAVES, label="Ocean"),
-                ft.NavigationBarDestination(icon=ft.Icons.PERSON_OUTLINE, label="حسابي"),
+                ft.NavigationBarDestination(
+                    icon=ft.Icons.CHAT_BUBBLE_OUTLINE, selected_icon=ft.Icons.CHAT_BUBBLE,
+                    label="المحادثات",
+                ),
+                ft.NavigationBarDestination(
+                    icon=ft.Icons.AUTO_AWESOME_OUTLINED, selected_icon=ft.Icons.AUTO_AWESOME,
+                    label="الحالات",
+                ),
+                ft.NavigationBarDestination(
+                    icon=ft.Icons.FLIGHT_TAKEOFF_OUTLINED, selected_icon=ft.Icons.FLIGHT_TAKEOFF,
+                    label="Fly",
+                ),
+                ft.NavigationBarDestination(
+                    icon=ft.Icons.WAVES_OUTLINED, selected_icon=ft.Icons.WAVES,
+                    label="Ocean",
+                ),
+                ft.NavigationBarDestination(
+                    icon=ft.Icons.PERSON_OUTLINE, selected_icon=ft.Icons.PERSON,
+                    label="حسابي",
+                ),
             ],
         )
         self.unread_badge = ft.Container(
@@ -570,19 +601,35 @@ class NanoChat:
         header = ft.Container(
             content=ft.Column([
                 ft.Row([
-                    ft.Image(src="logo_mark.png", width=54, height=40, fit=ft.ImageFit.CONTAIN),
-                    ft.Column([ft.Text("NanoChat", size=26, weight=ft.FontWeight.BOLD, color="white"),
-                               ft.Text("العالم أقرب مما تتخيل", color="white", size=12)], expand=True),
+                    ft.Container(
+                        ft.Image(src="logo_mark.png", width=50, height=38, fit=ft.ImageFit.CONTAIN),
+                        padding=6, border_radius=16,
+                        bgcolor=ft.Colors.with_opacity(0.14, "white"),
+                    ),
+                    ft.Column([
+                        ft.Text("NanoChat", size=24, weight=ft.FontWeight.BOLD, color="white"),
+                        ft.Text("العالم أقرب مما تتخيل", color="#DDE7FF", size=11),
+                    ], expand=True, spacing=0),
+                    ft.IconButton(ft.Icons.ADD_CIRCLE_OUTLINE, icon_color="white",
+                                  tooltip="إجراء سريع", on_click=self.open_quick_actions),
                     ft.IconButton(ft.Icons.NOTIFICATIONS_OUTLINED, icon_color="white",
                                   tooltip="الإشعارات", on_click=self.open_notifications),
                     self.unread_badge,
                     ft.IconButton(ft.Icons.DARK_MODE_OUTLINED, icon_color="white", on_click=self.toggle_theme),
-                ]),
-                ft.Text("محادثات محلية • صداقات عالمية • رسائل من البحر", color="white", size=12),
-            ]),
-            gradient=ft.LinearGradient(colors=[theme.PRIMARY, theme.BLUE, theme.PURPLE]),
-            padding=22,
+                ], spacing=4, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ft.Row([
+                    ui.status_chip("مشفّر E2EE", "#86EFAC", ft.Icons.LOCK_OUTLINE),
+                    ui.status_chip("محلي أولاً", "#BAE6FD", ft.Icons.OFFLINE_BOLT_OUTLINED),
+                    ui.status_chip("Nano Fly + Ocean", "#DDD6FE", ft.Icons.PUBLIC),
+                ], spacing=8, scroll=ft.ScrollMode.AUTO),
+            ], spacing=8),
+            gradient=ft.LinearGradient(
+                colors=[theme.NAVY, theme.PRIMARY, theme.PURPLE],
+                begin=ft.alignment.top_right, end=ft.alignment.bottom_left,
+            ),
+            padding=ft.padding.only(left=18, right=14, top=14, bottom=16),
             border_radius=ft.border_radius.only(bottom_left=28, bottom_right=28),
+            shadow=ft.BoxShadow(blur_radius=24, color="#22000000", offset=ft.Offset(0, 6)),
         )
         if hasattr(p, "overlay"):
             p.overlay.append(self.push)
@@ -887,11 +934,7 @@ class NanoChat:
 
     @staticmethod
     def card(title, subtitle, icon=ft.Icons.INFO_OUTLINE, controls=None):
-        return ft.Card(ft.Container(ft.Column([
-            ft.Row([ft.Icon(icon, color=theme.PRIMARY),
-                    ft.Text(title, weight=ft.FontWeight.BOLD, size=18, expand=True)]),
-            ft.Text(subtitle, size=13), *(controls or []),
-        ], spacing=12), padding=20, border_radius=20))
+        return ui.card(title, subtitle, icon, controls)
 
     @staticmethod
     def _short_time(value: str) -> str:
@@ -943,6 +986,52 @@ class NanoChat:
         self._refresh_unread_badge()
         self.page.update()
 
+    def open_quick_actions(self, _=None):
+        if not hasattr(self.page, "overlay"):
+            return
+        holder = {}
+
+        def close_sheet():
+            sheet = holder.get("sheet")
+            if sheet is None:
+                return
+            try:
+                if hasattr(self.page, "close"):
+                    self.page.close(sheet)
+                else:
+                    sheet.open = False
+                    self.page.update()
+            except Exception:
+                pass
+
+        def go(tab, extra=None):
+            def handler(_):
+                self.tab = tab
+                if hasattr(self, "nav"):
+                    self.nav.selected_index = tab
+                if extra is not None:
+                    extra()
+                self.render()
+            return handler
+
+        def compose_story():
+            self.story_author_id = ""
+            self.story_composer_open = True
+
+        actions = [
+            (ft.Icons.CHAT_BUBBLE_OUTLINE, "محادثة جديدة", "ابحث عن صديق أو ابدأ دردشة", go(0), theme.PRIMARY),
+            (ft.Icons.AUTO_AWESOME, "حالة جديدة", "شارك لحظة تنتهي بعد 24 ساعة", go(1, compose_story), theme.PURPLE),
+            (ft.Icons.FLIGHT_TAKEOFF, "رحلة Nano Fly", "اختر وجهة وابحث عن رفيق", go(2), theme.BLUE),
+            (ft.Icons.WAVES, "عبوة Nano Ocean", "ارمِ رسالة أو التقط عبوة", go(3), "#0EA5E9"),
+        ]
+        sheet = ui.quick_action_sheet(actions, on_close=close_sheet)
+        holder["sheet"] = sheet
+        if hasattr(self.page, "open"):
+            self.page.open(sheet)
+        else:
+            self.page.overlay.append(sheet)
+            self.page.update()
+
     def open_notifications(self, _):
         self.show_notifications = True
         account = self.api.user_id
@@ -961,17 +1050,20 @@ class NanoChat:
                 self.store.clear_notifications(account)
             self.render()
 
-        self.content.controls.extend([
-            ft.Row([
-                ft.TextButton("العودة", on_click=back),
-                ft.TextButton("حذف الكل", on_click=clear),
-            ], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
-            ft.Text("الإشعارات", size=22, weight=ft.FontWeight.BOLD),
-        ])
+        self.content.controls.append(ui.page_header(
+            "الإشعارات", "آخر التحديثات والتفاعلات",
+            actions=[
+                ft.TextButton("حذف الكل", icon=ft.Icons.DELETE_SWEEP_OUTLINED, on_click=clear),
+                ft.IconButton(ft.Icons.ARROW_BACK, on_click=back, tooltip="العودة"),
+            ],
+        ))
         account = self.api.user_id
         items = self.store.notifications(account) if account else []
         if not items:
-            self.content.controls.append(ft.Text("لا توجد إشعارات بعد", color=ft.Colors.GREY_400))
+            self.content.controls.append(ui.empty_state(
+                ft.Icons.NOTIFICATIONS_NONE, "لا توجد إشعارات بعد",
+                "ستظهر هنا الرسائل الجديدة وطلبات التواصل وتفاعلات الحالات والعبوات.",
+            ))
             return
         for item in items:
             self.content.controls.append(self.card(
@@ -983,12 +1075,14 @@ class NanoChat:
         index = max(0, min(self.onboarding_step or 0, len(ONBOARDING_PAGES) - 1))
         page = ONBOARDING_PAGES[index]
         last = index == len(ONBOARDING_PAGES) - 1
+        accent = page["accent"]
         dots = [
             ft.Container(
-                width=24 if position == index else 10,
-                height=10,
-                border_radius=5,
-                bgcolor=page["accent"] if position == index else "#334155",
+                width=26 if position == index else 8,
+                height=8,
+                border_radius=4,
+                bgcolor=accent if position == index else ft.Colors.OUTLINE_VARIANT,
+                animate_size=ft.Animation(ui.DURATION_BASE, ft.AnimationCurve.EASE_OUT),
             )
             for position in range(len(ONBOARDING_PAGES))
         ]
@@ -1000,24 +1094,50 @@ class NanoChat:
             icon=ft.Icons.CHECK if last else ft.Icons.ARROW_FORWARD,
             on_click=self.next_onboarding,
         ))
-        self.content.controls.extend([
-            ft.Container(
-                ft.Column([
+        hero = ft.Container(
+            ft.Stack([
+                ft.Container(
+                    width=150, height=150, border_radius=75,
+                    border=ft.border.all(1, ft.Colors.with_opacity(0.35, accent)),
+                ),
+                ft.Container(
                     ft.Container(
                         ft.Icon(page["icon"], size=54, color="white"),
                         width=112, height=112, alignment=ft.alignment.center,
-                        border_radius=56, gradient=ft.LinearGradient(
-                            colors=[page["accent"], theme.BLUE, theme.PURPLE]
-                        ),
-                        shadow=ft.BoxShadow(blur_radius=24, color="#33000000"),
+                        border_radius=56,
+                        gradient=ft.LinearGradient(colors=[accent, theme.BLUE, theme.PURPLE]),
+                    ),
+                    width=126, height=126, alignment=ft.alignment.center, border_radius=63,
+                    bgcolor=ft.Colors.with_opacity(0.16, accent),
+                ),
+            ], width=150, height=150, alignment=ft.alignment.center),
+            alignment=ft.alignment.center,
+        )
+        self.content.controls.extend([
+            ft.Container(
+                ft.Column([
+                    ft.Row([
+                        ft.Image(src="logo_mark.png", width=34, height=26, fit=ft.ImageFit.CONTAIN),
+                        ft.Text("NanoChat", size=13, weight=ft.FontWeight.W_600,
+                                color=ft.Colors.ON_SURFACE_VARIANT),
+                    ], alignment=ft.MainAxisAlignment.CENTER, spacing=6),
+                    hero,
+                    ft.Container(
+                        ft.Text(f"الخطوة {index + 1} من {len(ONBOARDING_PAGES)}", size=11,
+                                color=accent, weight=ft.FontWeight.W_600),
+                        padding=ft.padding.symmetric(horizontal=10, vertical=4),
+                        border_radius=12, bgcolor=ft.Colors.with_opacity(0.12, accent),
                     ),
                     ft.Text(page["title"], size=26, weight=ft.FontWeight.BOLD,
                             text_align=ft.TextAlign.CENTER),
-                    ft.Text(page["body"], size=15, text_align=ft.TextAlign.CENTER),
-                    ft.Text(f"{index + 1} / {len(ONBOARDING_PAGES)}", size=12,
-                            color=ft.Colors.GREY_500),
-                ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=18),
-                padding=24, alignment=ft.alignment.center,
+                    ft.Text(page["body"], size=14, color=ft.Colors.ON_SURFACE_VARIANT,
+                            text_align=ft.TextAlign.CENTER),
+                ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
+                padding=ft.padding.symmetric(horizontal=24, vertical=20),
+                border_radius=28,
+                bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+                border=ft.border.all(1, ft.Colors.with_opacity(0.28, ft.Colors.OUTLINE_VARIANT)),
+                shadow=ft.BoxShadow(blur_radius=24, color="#18000000", offset=ft.Offset(0, 8)),
             ),
             ft.Row(dots, alignment=ft.MainAxisAlignment.CENTER, spacing=8),
             ft.Row(actions, alignment=ft.MainAxisAlignment.CENTER, spacing=12),
@@ -1055,27 +1175,24 @@ class NanoChat:
             self.chat_filter = key
             self.render()
 
-        return ft.Container(
-            ft.Text(label, size=12, color="white" if active else ft.Colors.ON_SURFACE),
-            bgcolor=theme.PRIMARY if active else ft.Colors.SURFACE_CONTAINER_HIGHEST,
-            padding=ft.padding.symmetric(horizontal=12, vertical=6),
-            border_radius=16, on_click=select,
-        )
+        return ui.pill(label, active=active, on_click=select)
 
     def _chat_list_panel(self) -> ft.Control:
-        header = ft.Container(
-            ft.Row([
-                ft.Text("المحادثات", size=21, weight=ft.FontWeight.BOLD, expand=True),
+        header = ui.page_header(
+            "المحادثات",
+            "رسائل مشفرة وصداقات من كل العالم",
+            actions=[
                 ft.IconButton(ft.Icons.BOOKMARK_OUTLINE, on_click=self.show_notes,
                               tooltip="الرسائل المحفوظة"),
                 ft.IconButton(ft.Icons.REFRESH, on_click=self.refresh_click, tooltip="تحديث"),
-            ], spacing=4),
-            padding=ft.padding.symmetric(horizontal=12, vertical=6),
-            bgcolor=ft.Colors.SURFACE,
+            ],
         )
         search_field = ft.TextField(
-            value=self.chat_search, hint_text="ابحث في المحادثات أو Nano ID",
-            expand=True, dense=True, border_radius=24,
+            value=self.chat_search, hint_text="ابحث في المحادثات، الرسائل أو Nano ID",
+            expand=True, dense=True, border_radius=22, prefix_icon=ft.Icons.SEARCH,
+            filled=True, fill_color=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            border=ft.InputBorder.NONE,
+            content_padding=ft.padding.symmetric(horizontal=14, vertical=10),
         )
 
         async def apply_search(_):
@@ -1102,7 +1219,7 @@ class NanoChat:
                 ft.IconButton(ft.Icons.SEARCH, on_click=apply_search, tooltip="بحث"),
                 *([ft.IconButton(ft.Icons.CLOSE, on_click=clear_search, tooltip="مسح")] if self.chat_search else []),
             ], spacing=4),
-            padding=ft.padding.symmetric(horizontal=12, vertical=4),
+            padding=ft.padding.only(left=12, right=12, top=6, bottom=6),
             bgcolor=ft.Colors.SURFACE,
         )
         filters = ft.Container(
@@ -1127,12 +1244,27 @@ class NanoChat:
         controls: list[ft.Control] = []
         account = self.api.user_id
         if not account:
-            controls.append(self.card(
-                "ابدأ محادثتك الأولى", "سجّل الدخول ثم ابحث بمعرّف Nano ID أو اسم المستخدم.",
-                ft.Icons.CHAT_OUTLINED, [ft.FilledButton("تسجيل الدخول", on_click=self.go_account)],
+            controls.append(ui.empty_state(
+                ft.Icons.CHAT_BUBBLE_OUTLINE, "ابدأ محادثتك الأولى",
+                "سجّل الدخول ثم ابحث بمعرّف Nano ID أو اسم المستخدم لبدء محادثة مشفرة.",
+                ft.FilledButton("تسجيل الدخول", icon=ft.Icons.LOGIN, on_click=self.go_account),
             ))
             return controls
         query = self.chat_search.strip()
+        if not query and self.chat_filter == "all":
+            friends = sum(1 for contact in self.contacts if contact["status"] == "accepted")
+            unread = self.store.total_unread(account)
+            stories = len({story.get("author_id") for story in self.stories})
+            own_bottles = len([
+                item for item in self.store.bottles(account)
+                if item.get("body") != LOCAL_DECRYPT_FAILED
+            ]) if not self.key_error else 0
+            controls.append(ui.brief_card([
+                ("غير مقروء", unread, ft.Icons.MARK_EMAIL_UNREAD_OUTLINED, theme.PRIMARY),
+                ("أصدقاء", friends, ft.Icons.PEOPLE_OUTLINE, theme.BLUE),
+                ("حالات", stories, ft.Icons.AUTO_AWESOME, theme.PURPLE),
+                ("عبوات", own_bottles, ft.Icons.WAVES, "#14B8A6"),
+            ]))
         contacts_by_id = {contact["id"]: contact for contact in self.contacts}
         for result in self.search_results:
             async def request(_, person=result):
@@ -1209,10 +1341,21 @@ class NanoChat:
         for contact, last, unread, flag in entries:
             controls.append(self._accepted_contact_tile(account, contact, last, unread, flag))
         if not entries and not pending and not query:
-            controls.append(ft.Text("لا توجد محادثات بعد. لن نعرض مستخدمين وهميين.",
-                                    color=ft.Colors.GREY_400))
+            if self.chat_filter == "all":
+                controls.append(ui.empty_state(
+                    ft.Icons.FORUM_OUTLINED, "لا توجد محادثات بعد",
+                    "ابحث عن صديق بمعرّف Nano ID أو اسم المستخدم وابدأ أول محادثة مشفرة.",
+                ))
+            else:
+                controls.append(ui.empty_state(
+                    ft.Icons.FILTER_ALT_OFF_OUTLINED, "لا شيء في هذا الفلتر",
+                    "جرّب فلتراً آخر أو ارجع إلى كل المحادثات.",
+                ))
         elif not entries and query and not self.search_results:
-            controls.append(ft.Text("لا نتائج مطابقة", color=ft.Colors.GREY_400))
+            controls.append(ui.empty_state(
+                ft.Icons.MANAGE_SEARCH_OUTLINED, "لا نتائج مطابقة",
+                "جرّب كلمة أخرى أو تحقق من معرّف Nano ID.",
+            ))
         return controls
 
     def _open_conversation(self, contact: dict):
@@ -1318,22 +1461,35 @@ class NanoChat:
             *([ft.Icon(ft.Icons.PUSH_PIN, size=13, color=theme.PRIMARY)] if flags.get("pinned") else []),
             *([ft.Icon(ft.Icons.NOTIFICATIONS_OFF, size=13, color=ft.Colors.GREY_400)] if flags.get("muted") else []),
         ], spacing=4, alignment=ft.MainAxisAlignment.END)
-        tile = ft.Card(ft.Container(ft.Row([
-            self._avatar(contact["display_name"]),
-            ft.Column([
-                ft.Text(contact["display_name"], weight=ft.FontWeight.BOLD, size=16, max_lines=1),
-                ft.Text(subtitle, size=12, max_lines=1, color=subtitle_color),
-            ], expand=True, spacing=2),
-            ft.Column([
-                ft.Row([
-                    ft.Text(self._short_time(last["created_at"]) if last else "", size=10),
-                    ft.PopupMenuButton(icon=ft.Icons.MORE_VERT, items=menu_items, icon_size=18),
-                ], spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                indicator_row,
-                badge if unread else ft.Container(),
-            ], horizontal_alignment=ft.CrossAxisAlignment.END, spacing=2),
-        ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            padding=12, border_radius=20, on_click=lambda _: self._open_conversation(contact)),
+        tile = ft.Container(
+            ft.Row([
+                ft.Container(self._avatar(contact["display_name"]), width=46, height=46),
+                ft.Column([
+                    ft.Text(
+                        contact["display_name"], weight=ft.FontWeight.BOLD, size=15, max_lines=1,
+                    ),
+                    ft.Text(subtitle, size=12, max_lines=1, color=subtitle_color),
+                ], expand=True, spacing=2),
+                ft.Column([
+                    ft.Row([
+                        ft.Text(self._short_time(last["created_at"]) if last else "", size=10,
+                                color=ft.Colors.ON_SURFACE_VARIANT),
+                        ft.PopupMenuButton(icon=ft.Icons.MORE_VERT, items=menu_items, icon_size=18),
+                    ], spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    indicator_row,
+                    badge if unread else ft.Container(),
+                ], horizontal_alignment=ft.CrossAxisAlignment.END, spacing=2),
+            ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=12,
+            border_radius=20,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            border=ft.border.all(
+                1, ft.Colors.with_opacity(0.55, theme.PRIMARY) if unread
+                else ft.Colors.with_opacity(0.22, ft.Colors.OUTLINE_VARIANT)
+            ),
+            shadow=ft.BoxShadow(blur_radius=12, color="#10000000", offset=ft.Offset(0, 4)),
+            animate_scale=ft.Animation(ui.DURATION_FAST, ft.AnimationCurve.EASE_OUT),
+            on_click=lambda _: self._open_conversation(contact),
         )
         return tile
 
@@ -1778,13 +1934,26 @@ class NanoChat:
         reply_lookup = {message["id"]: message for message in all_messages}
         bubbles: list[ft.Control] = []
         if self.icebreaker:
-            bubbles.append(self.card("❄️ كسر الجليد", self.icebreaker, ft.Icons.LIGHTBULB_OUTLINE))
+            bubbles.append(self.card("كسر الجليد", self.icebreaker, ft.Icons.LIGHTBULB_OUTLINE))
         if not messages and not self.icebreaker:
-            empty_text = "لا نتائج للبحث" if query else "ابدأ المحادثة برسالة مشفرة"
-            bubbles.append(ft.Container(
-                ft.Text(empty_text, size=13, color=ft.Colors.GREY_500),
-                alignment=ft.alignment.center, padding=24,
-            ))
+            if query:
+                bubbles.append(ui.empty_state(
+                    ft.Icons.MANAGE_SEARCH_OUTLINED, "لا نتائج في المحادثة",
+                    "جرّب كلمة بحث أخرى داخل هذه المحادثة.",
+                ))
+            else:
+                def suggest_icebreaker(_):
+                    self.icebreaker = random.choice(ICEBREAKERS)
+                    self.render()
+
+                bubbles.append(ui.empty_state(
+                    ft.Icons.LOCK_OUTLINE, "محادثة مشفرة من طرف إلى طرف",
+                    "اكتب أول رسالة، أو دع NanoChat يقترح عليك سؤالاً محلياً لكسر الجليد.",
+                    ft.FilledTonalButton(
+                        "اقترح كسر الجليد", icon=ft.Icons.LIGHTBULB_OUTLINE,
+                        on_click=suggest_icebreaker,
+                    ),
+                ))
         unread_index = (
             len(messages) - unread
             if unread and not query and unread <= len(messages) else -1
@@ -1999,7 +2168,8 @@ class NanoChat:
         def pick_media(_):
             open_picker()
 
-        subtitle = "يكتب الآن…" if self.typing_peer_id == peer["id"] else "مشفرة من طرف إلى طرف"
+        typing = self.typing_peer_id == peer["id"]
+        subtitle = "يكتب الآن…" if typing else "مشفرة من طرف إلى طرف"
         header = ft.Container(
             ft.Row([
                 ft.IconButton(ft.Icons.ARROW_BACK, on_click=self.back_chats, tooltip="العودة"),
@@ -2008,13 +2178,18 @@ class NanoChat:
                     ft.Text(
                         (country_flag(peer.get("country_code", "")) + " " if peer.get("country_code") else "")
                         + peer["display_name"],
-                        weight=ft.FontWeight.BOLD, size=17, max_lines=1,
+                        weight=ft.FontWeight.BOLD, size=16, max_lines=1,
                     ),
-                    ft.Text(subtitle, size=11,
-                            color=ft.Colors.GREEN if self.typing_peer_id == peer["id"] else ft.Colors.GREY_400),
-                ], expand=True, spacing=0),
+                    ft.Row([
+                        ft.Icon(
+                            ft.Icons.CIRCLE, size=8,
+                            color=theme.BLUE if typing else "#22C55E",
+                        ),
+                        ft.Text(subtitle, size=11,
+                                color=theme.BLUE if typing else ft.Colors.ON_SURFACE_VARIANT),
+                    ], spacing=4, tight=True),
+                ], expand=True, spacing=1),
                 ft.IconButton(ft.Icons.SEARCH, on_click=self._toggle_search, tooltip="بحث في المحادثة"),
-                ft.Icon(ft.Icons.LOCK, size=16, color=ft.Colors.GREEN),
                 ft.PopupMenuButton(
                     icon=ft.Icons.MORE_VERT,
                     items=[
@@ -2066,6 +2241,23 @@ class NanoChat:
             )
 
         composer_children: list[ft.Control] = []
+        if all_messages and not all_messages[-1]["outgoing"] and not self.draft and not self.recording:
+            last_text = self._message_text(all_messages[-1]["body"])
+
+            def fill_quick(value):
+                def handler(_):
+                    composer.value = value
+                    self.draft = value
+                    self.page.update()
+                return handler
+
+            composer_children.append(ft.Row([
+                ft.Text("ردود سريعة", size=10, color=ft.Colors.ON_SURFACE_VARIANT),
+                *[
+                    ui.pill(suggestion, icon=ft.Icons.BOLT_OUTLINED, on_click=fill_quick(suggestion))
+                    for suggestion in smart_replies(last_text)
+                ],
+            ], spacing=6, scroll=ft.ScrollMode.AUTO, vertical_alignment=ft.CrossAxisAlignment.CENTER))
         if self.recording:
             self.recording_label = ft.Text(
                 f"جارٍ التسجيل… {self._format_duration(self.recording_elapsed * 1000)}",
@@ -2208,11 +2400,21 @@ class NanoChat:
                 self.notice(str(exc))
 
         self.content.controls.extend([
-            ft.TextButton("العودة", on_click=self.back_chats),
-            ft.Text("الرسائل المحفوظة على هذا الجهاز", size=22), field,
-            ft.FilledButton("حفظ محلياً", on_click=save),
+            ui.page_header(
+                "الرسائل المحفوظة",
+                "ملاحظات خاصة بك محفوظة على هذا الجهاز",
+                actions=[ft.TextButton("العودة", icon=ft.Icons.ARROW_BACK, on_click=self.back_chats)],
+            ),
+            field,
+            ft.Row([ft.FilledButton("حفظ محلياً", icon=ft.Icons.BOOKMARK_ADD_OUTLINED, on_click=save)]),
         ])
-        for note in self.store.notes():
+        notes = self.store.notes()
+        if not notes:
+            self.content.controls.append(ui.empty_state(
+                ft.Icons.BOOKMARK_BORDER, "لا ملاحظات محفوظة",
+                "احفظ أفكاراً أو رسائل مهمة لتجدها لاحقاً على جهازك فقط.",
+            ))
+        for note in notes:
             self.content.controls.append(self.card(note["body"], note["created_at"][:16], ft.Icons.BOOKMARK))
         self.page.update()
 
@@ -2386,24 +2588,22 @@ class NanoChat:
         if hasattr(self, "content_container"):
             self.content_container.padding = 0
         account = self.api.user_id
-        header = ft.Container(
-            ft.Row([
-                ft.Text("الحالات", size=21, weight=ft.FontWeight.BOLD, expand=True),
+        header = ui.page_header(
+            "الحالات",
+            "لحظات تختفي تلقائياً بعد 24 ساعة",
+            actions=[
                 ft.IconButton(ft.Icons.ADD_CIRCLE_OUTLINE, tooltip="إضافة حالة",
                               on_click=lambda _: self._open_story_composer()),
                 ft.IconButton(ft.Icons.REFRESH, on_click=self.refresh_click, tooltip="تحديث"),
-            ], spacing=4),
-            padding=ft.padding.symmetric(horizontal=12, vertical=6),
-            bgcolor=ft.Colors.SURFACE,
+            ],
         )
         if not account:
             self.content.controls.append(ft.Column([
                 header,
-                ft.Container(self.card(
-                    "سجّل الدخول لمشاهدة الحالات",
+                ft.Container(ui.empty_state(
+                    ft.Icons.AUTO_AWESOME, "سجّل الدخول لمشاهدة الحالات",
                     "تظهر حالات أصدقائك المقبولين فقط وتنتهي بعد 24 ساعة.",
-                    ft.Icons.AUTO_AWESOME,
-                    [ft.FilledButton("تسجيل الدخول", on_click=self.go_account)],
+                    ft.FilledButton("تسجيل الدخول", icon=ft.Icons.LOGIN, on_click=self.go_account),
                 ), padding=16),
             ], expand=True, spacing=0))
             return
@@ -2617,8 +2817,14 @@ class NanoChat:
                         ])],
                     ))
             if not my_group and not others:
-                body_items.append(ft.Text("لا توجد حالات نشطة الآن. شارك أول لحظة!",
-                                          color=ft.Colors.GREY_400, text_align=ft.TextAlign.CENTER))
+                body_items.append(ui.empty_state(
+                    ft.Icons.AUTO_AWESOME_OUTLINED, "لا توجد حالات نشطة الآن",
+                    "شارك أول لحظة مع أصدقائك؛ ستختفي تلقائياً بعد 24 ساعة.",
+                    ft.FilledTonalButton(
+                        "إضافة حالة", icon=ft.Icons.ADD_CIRCLE_OUTLINE,
+                        on_click=lambda _: self._open_story_composer(),
+                    ),
+                ))
         body = ft.ListView(
             controls=body_items, expand=True, spacing=10,
             padding=ft.padding.symmetric(horizontal=12, vertical=10),
@@ -2641,7 +2847,7 @@ class NanoChat:
     def fly_view(self):
         self._fly_card()
         self.content.controls.append(self.card(
-            "🛂 جواز سفرك",
+            "جواز سفرك",
             f"رحلاتك: {self.passport.get('trips', 0)} • أشخاص جدد: {self.passport.get('partners', 0)}",
             ft.Icons.PUBLIC,
         ))
@@ -2876,7 +3082,7 @@ class NanoChat:
     def _fly_card(self):
         if not self.api.user_id:
             self.content.controls.append(self.card(
-                "✈️ Nano Fly", "سجّل الدخول للانطلاق في رحلة ثقافية بين القارات.",
+                "Nano Fly", "سجّل الدخول للانطلاق في رحلة ثقافية بين القارات.",
                 ft.Icons.FLIGHT_TAKEOFF,
                 [self._fly_real_map(), ft.Row([ft.FilledButton("تسجيل الدخول", on_click=self.go_account)],
                                      alignment=ft.MainAxisAlignment.CENTER)],
@@ -2903,12 +3109,9 @@ class NanoChat:
             options=[ft.dropdown.Option(item, text=item or "أي اهتمام") for item in INTERESTS], expand=True,
         )
         destination_chips = ft.Row([
-            ft.Container(
-                ft.Text(item["name"], size=12,
-                        color="white" if item["name"] == self.fly_destination else ft.Colors.ON_SURFACE),
-                bgcolor=theme.PRIMARY if item["name"] == self.fly_destination else ft.Colors.SURFACE_CONTAINER_HIGHEST,
-                padding=ft.padding.symmetric(horizontal=12, vertical=7),
-                border_radius=16,
+            ui.pill(
+                item["name"], active=item["name"] == self.fly_destination,
+                icon=ft.Icons.LOCATION_ON_OUTLINED,
                 on_click=lambda _, name=item["name"]: self._choose_fly_destination(name),
             )
             for item in FLY_CONTINENTS
@@ -2955,7 +3158,7 @@ class NanoChat:
             self._fly_real_map(),
             ft.Text(f"من {self._country_label()} إلى {self.fly_destination} • لغة التواصل: {self.trip_language} • الدولة فقط دون موقع دقيق",
                     size=11),
-            ft.Row([ft.FilledButton("✈️ ابدأ الرحلة", on_click=start),
+            ft.Row([ft.FilledButton("ابدأ الرحلة", icon=ft.Icons.FLIGHT_TAKEOFF, on_click=start),
                     ft.TextButton("إلغاء الانتظار", on_click=cancel)]),
         ]
         subtitle = "اختر وجهتك ولغة التواصل؛ المطابقة ثنائية فورية وتُظهر دولة الطرف الآخر."
@@ -2963,7 +3166,7 @@ class NanoChat:
             subtitle = "حدّد دولتك من تبويب حسابي لتظهر لرفيق الرحلة وتُستخدم كنقطة انطلاق."
         elif self.trip_waiting:
             subtitle = f"ننتظر رفيق رحلة إلى {self.fly_destination} (لغة: {self.trip_language})..."
-        self.content.controls.append(self.card("✈️ Nano Fly", subtitle, ft.Icons.FLIGHT_TAKEOFF, controls))
+        self.content.controls.append(self.card("Nano Fly", subtitle, ft.Icons.FLIGHT_TAKEOFF, controls))
 
     async def _trip_begin(self):
         try:
@@ -3323,7 +3526,7 @@ class NanoChat:
                 ft.TextButton("تغيير الدولة", on_click=self.go_account),
             ]), padding=8))
         self.content.controls.append(self.card(
-            "🌊 Nano Ocean", "رسالة صغيرة قد تبدأ صداقة كبيرة. العبوات ليست محادثات خاصة.",
+            "Nano Ocean", "رسالة صغيرة قد تبدأ صداقة كبيرة. العبوات ليست محادثات خاصة.",
             ft.Icons.WAVES, controls,
         ))
         selected = self.ocean_selected
@@ -3346,7 +3549,7 @@ class NanoChat:
                 self.ocean_selected = None
                 self.render()
 
-            title = "🍾 رسالة من البحر" if is_picked else "🍾 عبوتك العائمة"
+            title = "رسالة من البحر" if is_picked else "عبوتك العائمة"
             actions = [ft.TextButton("إخفاء", on_click=hide)]
             if is_picked:
                 actions.append(ft.TextButton("أعد العبوة إلى البحر", on_click=release))
@@ -3572,17 +3775,20 @@ class NanoChat:
             self._password_form()
         else:
             self._otp_form()
-        self.content.controls.append(ft.Card(ft.Container(ft.Column([
-            ft.Row([
-                ft.OutlinedButton("Google", icon=ft.Icons.PUBLIC, disabled=True),
-                ft.OutlinedButton("Telegram", icon=ft.Icons.TELEGRAM, disabled=True),
-            ], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
-            ft.Text(
-                "Google وTelegram يحتاجان إعداد OAuth ومفاتيح مزود وروابط عودة أصلية؛ "
-                "الزران معطلان حتى تكتمل هذه التهيئة.",
-                size=12, text_align=ft.TextAlign.CENTER,
-            ),
-        ], spacing=8), padding=16, border_radius=20)))
+        self.content.controls.append(self.card(
+            "خيارات أخرى", "تسجيل الدخول عبر مزودي الهوية الاختياريين",
+            ft.Icons.HUB_OUTLINED, [
+                ft.Row([
+                    ft.OutlinedButton("Google", icon=ft.Icons.PUBLIC, disabled=True),
+                    ft.OutlinedButton("Telegram", icon=ft.Icons.TELEGRAM, disabled=True),
+                ], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
+                ft.Text(
+                    "Google وTelegram يحتاجان إعداد OAuth ومفاتيح مزود وروابط عودة أصلية؛ "
+                    "الزران معطلان حتى تكتمل هذه التهيئة.",
+                    size=12, text_align=ft.TextAlign.CENTER,
+                ),
+            ],
+        ))
 
     def _otp_form(self):
         email = ft.TextField(
@@ -4191,8 +4397,29 @@ class NanoChat:
         return country_label(self.profile.get("country_code", ""))
 
     def account_view(self):
-        self.content.controls.append(ft.Image(src="logo.png", width=76, height=76, fit=ft.ImageFit.CONTAIN))
-        self.content.controls.append(ft.Text(f"NanoChat {__version__}", size=24, weight=ft.FontWeight.BOLD))
+        self.content.controls.append(ft.Container(
+            ft.Row([
+                ft.Container(
+                    ft.Image(src="logo.png", width=68, height=68, fit=ft.ImageFit.CONTAIN),
+                    padding=8, border_radius=22,
+                    bgcolor=ft.Colors.with_opacity(0.14, theme.PRIMARY),
+                ),
+                ft.Column([
+                    ft.Text("NanoChat", size=22, weight=ft.FontWeight.BOLD),
+                    ft.Text(f"الإصدار {__version__} • العالم أقرب مما تتخيل", size=11,
+                            color=ft.Colors.ON_SURFACE_VARIANT),
+                    ft.Row([
+                        ui.status_chip("E2EE", "#86EFAC", ft.Icons.LOCK_OUTLINE),
+                        ui.status_chip("محلي أولاً", "#BAE6FD", ft.Icons.OFFLINE_BOLT_OUTLINED),
+                    ], spacing=6),
+                ], spacing=3, expand=True),
+            ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=16, border_radius=24,
+            gradient=ft.LinearGradient(
+                colors=[ft.Colors.with_opacity(0.18, theme.PRIMARY), ft.Colors.SURFACE_CONTAINER_HIGHEST]
+            ),
+            border=ft.border.all(1, ft.Colors.with_opacity(0.28, ft.Colors.OUTLINE_VARIANT)),
+        ))
         if self.show_admin and self.is_admin:
             self._admin_view()
             return
@@ -4276,24 +4503,33 @@ class NanoChat:
             await self.perform(action)
 
         self.content.controls.extend([
+            ui.section_label("الملف الشخصي", "بياناتك التي تظهر للأصدقاء وفي Fly وOcean"),
             ft.Text(f"Nano ID: {self.profile.get('nano_id', '…')} • {self._country_label()}", selectable=True),
-            name, username, country, discover, ft.FilledButton("حفظ الملف", on_click=save),
+            name, username, country, discover, ft.FilledButton("حفظ الملف", icon=ft.Icons.SAVE_OUTLINED, on_click=save),
             *self._admin_entry_card(),
-            ft.Text("الجلسة محفوظة على هذا الجهاز وتُستعاد تلقائياً عند إعادة تشغيل التطبيق."),
-            ft.Text(f"مفتاح التشفير لهذا الجهاز: {self.identity.fingerprint}…"),
-            ft.Text("الرسائل النصية مشفرة من طرف إلى طرف، لكن السجل المحلي غير مشفر بعد."),
+            ui.section_label("الأمان والخصوصية", "مفاتيح جهازك وحالة التشفير"),
+            self.card(
+                "الخصوصية", "ملخص سريع لحماية بياناتك",
+                ft.Icons.SHIELD_OUTLINED, [
+                    ft.Text("الجلسة محفوظة على هذا الجهاز وتُستعاد تلقائياً عند إعادة تشغيل التطبيق."),
+                    ft.Text(f"مفتاح التشفير لهذا الجهاز: {self.identity.fingerprint}…", selectable=True),
+                    ft.Text("الرسائل النصية مشفرة من طرف إلى طرف، ومحتوى SQLite المحلي مشفر بمفتاح الجهاز."),
+                ],
+            ),
             self.card(
                 "كلمة المرور", "عيّن كلمة مرور للدخول بها لاحقاً؛ يمكن استعادتها برمز البريد.",
                 ft.Icons.KEY, [password, ft.FilledTonalButton("حفظ كلمة المرور", on_click=save_password)],
             ),
+            ui.section_label("التطبيق", "التحديثات والمظهر والإشعارات"),
             self._update_card(),
             self._notification_prefs_card(),
+            ui.section_label("البيانات", "النسخ الاحتياطي والتخزين المحلي"),
             self._backup_card(),
             self._storage_card(),
             ft.Row([
-                ft.TextButton("تسجيل الخروج", on_click=logout),
-                ft.TextButton("إعادة عرض التعريف", on_click=self.restart_onboarding),
-            ], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
+                ft.TextButton("تسجيل الخروج", icon=ft.Icons.LOGOUT, on_click=logout),
+                ft.TextButton("إعادة عرض التعريف", icon=ft.Icons.RESTART_ALT, on_click=self.restart_onboarding),
+            ], alignment=ft.MainAxisAlignment.CENTER, spacing=8, wrap=True),
         ])
         if self.blocked:
             self.content.controls.append(ft.Text("المستخدمون المحظورون", size=18, weight=ft.FontWeight.BOLD))

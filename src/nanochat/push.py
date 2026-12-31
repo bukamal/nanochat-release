@@ -44,6 +44,16 @@ class NanoPush(ft.Control):
             wait_for_result=True, wait_timeout=15,
         )
 
+    async def biometric_available(self):
+        return await self.invoke_method_async(
+            "biometric_available", wait_for_result=True, wait_timeout=15
+        )
+
+    async def biometric_authenticate(self):
+        return await self.invoke_method_async(
+            "biometric_authenticate", wait_for_result=True, wait_timeout=120
+        )
+
     async def install_apk(self, path: str):
         return await self.invoke_method_async(
             "install_apk", {"path": str(path)}, wait_for_result=True, wait_timeout=120

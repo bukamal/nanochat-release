@@ -105,6 +105,52 @@ def test_app_lock_overlay_and_pin_setup_render(tmp_path, monkeypatch):
     app.store.close()
 
 
+def test_biometric_unlock_uses_native_bridge(tmp_path, monkeypatch):
+    import asyncio
+
+    from nanochat import lock
+
+    class LockPage(Page):
+        def __init__(self):
+            super().__init__()
+            self.overlay = []
+
+    monkeypatch.setenv("NANOCHAT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("NANOCHAT_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NANOCHAT_SUPABASE_KEY", raising=False)
+    page = LockPage()
+    app = NanoChat(page)
+    app.finish_onboarding()
+    app.store.set_secret("app_lock_hash", lock.hash_pin("1234"))
+    app.store.set_setting("app_lock_biometric", "1")
+    app.locked = True
+    app._show_lock()
+    assert app._lock_overlay in page.overlay
+
+    async def available():
+        return True
+
+    async def authenticate():
+        return "ok"
+
+    app.push.biometric_available = available
+    app.push.biometric_authenticate = authenticate
+    asyncio.run(app._biometric_unlock())
+    assert app.locked is False
+    assert app._lock_overlay not in page.overlay
+
+    async def authenticate_failed():
+        return "failed"
+
+    app.locked = True
+    app._show_lock()
+    app.push.biometric_authenticate = authenticate_failed
+    asyncio.run(app._biometric_unlock())
+    assert app.locked is True
+    assert "لم يكتمل" in app._lock_error_text.value
+    app.store.close()
+
+
 def test_pinned_messages_and_media_gallery_render(tmp_path, monkeypatch):
     import json
 
@@ -396,6 +442,8 @@ def test_push_control_has_recording_methods():
     assert hasattr(push, "stop_recording")
     assert hasattr(push, "cancel_recording")
     assert hasattr(push, "install_apk")
+    assert hasattr(push, "biometric_available")
+    assert hasattr(push, "biometric_authenticate")
     assert hasattr(push, "play_audio")
     assert hasattr(push, "stop_audio")
 

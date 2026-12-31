@@ -19,5 +19,6 @@ include = ["flutter*"]
   "android/build.gradle",
   "android/src/main/AndroidManifest.xml",
   "android/src/main/res/xml/*.xml",
+  "android/src/main/res/values/*.xml",
   "android/src/main/kotlin/com/nano/nanochat/push/*.kt",
 ]

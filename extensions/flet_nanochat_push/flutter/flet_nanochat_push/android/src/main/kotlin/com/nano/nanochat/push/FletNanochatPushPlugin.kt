@@ -1,10 +1,15 @@
 package com.nano.nanochat.push
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.biometric.BiometricManager
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.activity.ActivityAware
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.security.KeyStore
@@ -13,9 +18,10 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class FletNanochatPushPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
+class FletNanochatPushPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAware {
     private lateinit var channel: MethodChannel
     private lateinit var context: Context
+    private var activity: Activity? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
@@ -41,8 +47,51 @@ class FletNanochatPushPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             )
             "secure_get" -> result.success(secureGet(call.argument<String>("name").orEmpty()))
             "secure_get_checked" -> result.success(secureGetChecked(call.argument<String>("name").orEmpty()))
+            "biometric_available" -> result.success(biometricAvailable())
+            "biometric_authenticate" -> authenticateBiometric(result)
             else -> result.notImplemented()
         }
+    }
+
+    private fun biometricAvailable(): Boolean {
+        return BiometricManager.from(context)
+            .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    private fun authenticateBiometric(result: MethodChannel.Result) {
+        val current = activity
+        if (current == null) {
+            result.success("unavailable")
+            return
+        }
+        if (biometricResult != null) {
+            result.error("busy", "biometric prompt already active", null)
+            return
+        }
+        if (!biometricAvailable()) {
+            result.success("unavailable")
+            return
+        }
+        biometricResult = result
+        current.startActivity(Intent(current, BiometricActivity::class.java))
+    }
+
+    override fun onAttachedToActivity(binding: ActivityPluginBinding) {
+        activity = binding.activity
+    }
+
+    override fun onDetachedFromActivityForConfigChanges() {
+        activity = null
+    }
+
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
+        activity = binding.activity
+    }
+
+    override fun onDetachedFromActivity() {
+        activity = null
+        completeBiometric(false)
     }
 
     private val prefs by lazy {
@@ -113,5 +162,14 @@ class FletNanochatPushPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     companion object {
         private const val KEY_ALIAS = "nanochat_master_v1"
+
+        @Volatile
+        private var biometricResult: MethodChannel.Result? = null
+
+        fun completeBiometric(success: Boolean) {
+            val pending = biometricResult ?: return
+            biometricResult = null
+            pending.success(if (success) "ok" else "failed")
+        }
     }
 }

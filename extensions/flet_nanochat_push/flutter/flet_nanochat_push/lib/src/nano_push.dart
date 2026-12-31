@@ -72,6 +72,17 @@ class _NanoPushControlState extends State<NanoPushControl> {
         );
         return ok == true ? "ok" : "error";
       }
+      if (methodName == "biometric_available") {
+        return await _updaterChannel.invokeMethod<bool>(
+          "biometric_available",
+        ) ?? false;
+      }
+      if (methodName == "biometric_authenticate") {
+        final result = await _updaterChannel.invokeMethod<String>(
+          "biometric_authenticate",
+        );
+        return result ?? "failed";
+      }
       if (methodName == "install_apk") {
         final path = args["path"]?.toString() ?? "";
         final result = await _updaterChannel.invokeMethod<String>(

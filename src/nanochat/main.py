@@ -585,6 +585,12 @@ class NanoChat:
                     "فتح التطبيق", icon=ft.Icons.LOCK_OPEN_OUTLINED,
                     on_click=self._unlock, width=200,
                 ),
+                *([
+                    ft.FilledTonalButton(
+                        "فتح بالبصمة", icon=ft.Icons.FINGERPRINT,
+                        on_click=self._biometric_unlock, width=200,
+                    ),
+                ] if self.store.get_setting("app_lock_biometric") == "1" else []),
             ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=12),
             alignment=ft.alignment.center,
             gradient=ft.LinearGradient(colors=[theme.DARK, theme.NAVY, theme.DARK]),
@@ -604,6 +610,9 @@ class NanoChat:
                 self._lock_input.value = ""
             self.page.update()
             return
+        self._finish_unlock()
+
+    def _finish_unlock(self):
         self.locked = False
         overlay = self._lock_overlay
         self._lock_overlay = None
@@ -614,6 +623,46 @@ class NanoChat:
             except Exception:
                 pass
         self.notice("مرحباً بعودتك إلى NanoChat")
+
+    async def _biometric_unlock(self, _=None):
+        try:
+            available = await self.push.biometric_available()
+            if not available:
+                if self._lock_error_text is not None:
+                    self._lock_error_text.value = "البصمة غير متاحة على هذا الجهاز؛ استخدم رمز القفل"
+                    self.page.update()
+                return
+            result = await self.push.biometric_authenticate()
+            if result == "ok":
+                self._finish_unlock()
+                return
+            if self._lock_error_text is not None:
+                self._lock_error_text.value = (
+                    "البصمة غير متاحة؛ استخدم رمز القفل" if result == "unavailable"
+                    else "لم يكتمل التحقق بالبصمة"
+                )
+                self.page.update()
+        except Exception:
+            if self._lock_error_text is not None:
+                self._lock_error_text.value = "تعذر تشغيل البصمة؛ استخدم رمز القفل"
+                self.page.update()
+
+    async def _toggle_biometric(self, _=None):
+        if self.store.get_setting("app_lock_biometric") == "1":
+            self.store.delete_setting("app_lock_biometric")
+            self.notice("عُطّل فتح التطبيق بالبصمة")
+            self.render()
+            return
+        try:
+            available = await self.push.biometric_available()
+        except Exception:
+            available = False
+        if not available:
+            self.notice("البصمة غير متاحة على هذا الجهاز")
+            return
+        self.store.set_setting("app_lock_biometric", "1")
+        self.notice("فُعّل فتح التطبيق بالبصمة")
+        self.render()
 
     def _lock_now(self, _=None):
         if not self.store.get_secret("app_lock_hash"):
@@ -4617,8 +4666,22 @@ class NanoChat:
                     ] if enabled else []),
                 ], spacing=8, wrap=True),
             ]
+            if enabled:
+                biometric_on = self.store.get_setting("app_lock_biometric") == "1"
+                actions.append(ft.Row([
+                    ui.status_chip(
+                        "البصمة مفعّلة" if biometric_on else "البصمة غير مفعّلة",
+                        "#86EFAC" if biometric_on else "#CBD5E1",
+                        ft.Icons.FINGERPRINT,
+                    ),
+                    ft.TextButton(
+                        "تعطيل البصمة" if biometric_on else "تفعيل البصمة",
+                        icon=ft.Icons.FINGERPRINT,
+                        on_click=self._toggle_biometric,
+                    ),
+                ], spacing=8, wrap=True))
             return self.card(
-                "قفل التطبيق", "يطلب الرمز عند فتح التطبيق لحماية محادثاتك المحلية.",
+                "قفل التطبيق", "يطلب الرمز أو البصمة عند فتح التطبيق لحماية محادثاتك المحلية.",
                 ft.Icons.LOCK_PERSON_OUTLINED, actions,
             )
         if self.lock_remove:
@@ -4632,6 +4695,7 @@ class NanoChat:
                     if not lock.verify_pin(current.value or "", stored):
                         raise ValueError("رمز القفل الحالي غير صحيح")
                     self.store.delete_setting("app_lock_hash")
+                    self.store.delete_setting("app_lock_biometric")
                     self.lock_remove = False
                     self.locked = False
                     self.notice("أُزيل قفل التطبيق")
